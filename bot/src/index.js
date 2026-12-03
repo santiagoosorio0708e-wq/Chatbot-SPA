@@ -54,11 +54,15 @@ const server = app.listen(config.port, async () => {
     console.warn('⚠️  WHATSAPP=off: no se conecta a WhatsApp; los mensajes se muestran aquí.');
     return;
   }
-  try {
-    lock = await acquireSingleInstanceLock(pool);
-    if (!shuttingDown) whatsapp.start();
-  } catch (err) {
-    console.error('No se pudo tomar el candado de WhatsApp', err);
+  for (let attempt = 1; !shuttingDown; attempt++) {
+    try {
+      lock = await acquireSingleInstanceLock(pool);
+      if (!shuttingDown) whatsapp.start();
+      return;
+    } catch (err) {
+      console.error(`No se pudo tomar el candado de WhatsApp (intento ${attempt}):`, err.message);
+      await new Promise((r) => setTimeout(r, Math.min(60_000, 5000 * attempt)));
+    }
   }
 });
 

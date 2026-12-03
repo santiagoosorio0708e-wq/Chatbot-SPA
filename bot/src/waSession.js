@@ -12,7 +12,11 @@ const LOCK_KEY = 726354; // candado: una sola conexión de WhatsApp a la vez
 
 export function createPool(databaseUrl) {
   if (!databaseUrl) return null;
-  const url = databaseUrl.replace(/^postgresql\+psycopg:/, 'postgresql:');
+  // sslmode en la URL hace que pg exija verificar el certificado (Supabase usa uno propio);
+  // se quita y se pide cifrado sin verificar la cadena, igual que hace psycopg con sslmode=require.
+  const parsed = new URL(databaseUrl.replace(/^postgresql\+psycopg:/, 'postgresql:'));
+  for (const k of ['sslmode', 'sslrootcert', 'sslcert', 'sslkey', 'uselibpqcompat']) parsed.searchParams.delete(k);
+  const url = parsed.toString();
   const local = /@(localhost|127\.0\.0\.1)[:/]/.test(url);
   return new pg.Pool({
     connectionString: url,
