@@ -107,12 +107,15 @@ def respond_appointment(request: Request, appointment_id: int, body: ResponseIn)
 
 
 @app.get("/appointments")
-def list_appointments(request: Request, phone: str | None = None, date: str | None = None):
+def list_appointments(request: Request, phone: str | None = None, date: str | None = None,
+                      worker: str | None = None, status: str | None = None):
+    if worker and status == "pending":
+        return service.worker_pending(request.app.state.db, worker)
     if phone:
         return service.client_appointments(request.app.state.db, phone)
     if date:
         return service.day_agenda(request.app.state.db, _parse_date(date))
-    raise service.BookingError("missing_filter", "Indica phone o date.")
+    raise service.BookingError("missing_filter", "Indica phone, date o worker+status=pending.")
 
 
 @app.delete("/appointments/{appointment_id}")

@@ -211,6 +211,22 @@ def client_appointments(db: Engine, phone: str) -> list[dict]:
     return [_row_to_dict(r) for r in rows]
 
 
+def worker_pending(db: Engine, worker_id: str) -> list[dict]:
+    """Citas futuras de una encargada que todavía no ha aceptado ni rechazado."""
+    worker = get_worker(worker_id)
+    with db.connect() as conn:
+        rows = conn.execute(
+            select(appointments).where(
+                and_(
+                    appointments.c.worker == worker.id,
+                    appointments.c.status == "pending",
+                    appointments.c.day >= now_local().date().isoformat(),
+                )
+            ).order_by(appointments.c.day, appointments.c.start_min)
+        ).all()
+    return [_row_to_dict(r) for r in rows]
+
+
 def cancel(db: Engine, appointment_id: int, phone: str | None) -> dict:
     with db.begin() as conn:
         row = conn.execute(select(appointments).where(appointments.c.id == appointment_id)).one_or_none()

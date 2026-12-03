@@ -5,3 +5,6 @@ __pycache__/
 *.db
 .env
 .DS_Store
+
+# Sesión local de WhatsApp (nunca subirla)
+auth_info/

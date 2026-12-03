@@ -36,7 +36,7 @@ const WA_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="current
  * @param {string} p.token   token del panel (ya validado)
  * @param {string} p.businessName
  */
-export function renderAdminPage({ fecha, today, nowMin, cfg, list, token, businessName }) {
+export function renderAdminPage({ fecha, today, nowMin, cfg, list, token, businessName, waStatus = null }) {
   const tk = encodeURIComponent(token);
   const link = (d) => `?token=${tk}&fecha=${d}`;
   const blocks = (cfg.work_blocks || []).map(([a, b]) => [toMin(a), toMin(b)]);
@@ -120,6 +120,9 @@ a{color:inherit}
 .nav a:hover,.nav button:hover{background:#ffffff38}
 .nav input{color-scheme:dark;padding:.38rem .8rem}
 .nav .today{background:#fff;color:var(--plum);font-weight:600}
+.nav .wa-chip.on{background:#1f9d5533;border-color:#7be0a9}
+.nav .wa-chip.off{background:#fff;color:#b4231f;font-weight:600;animation:pulse 2s infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 6px #ffffff33}}
 h1{font-family:Georgia,serif;font-weight:400;font-size:clamp(1.5rem,3.5vw,2.2rem);margin:1.2rem 0 .2rem}
 .sub{opacity:.8;margin:0}
 .wrap{padding:0 clamp(1rem,4vw,2.5rem) 2.5rem;margin-top:-3.2rem}
@@ -183,6 +186,7 @@ h1{font-family:Georgia,serif;font-weight:400;font-size:clamp(1.5rem,3.5vw,2.2rem
       <input type="date" name="fecha" value="${fecha}" onchange="this.form.submit()" aria-label="Elegir fecha">
       <a href="${link(addDays(fecha, 1))}" aria-label="Día siguiente">▶</a>
       ${isToday ? '' : `<a class="today" href="${link(today)}">Hoy</a>`}
+      ${waStatus ? `<a class="wa-chip ${waStatus === 'open' ? 'on' : 'off'}" href="/admin/whatsapp?token=${tk}">${waStatus === 'open' ? '● WhatsApp conectado' : '⚠ WhatsApp sin vincular'}</a>` : ''}
     </form>
   </div>
   <h1>${escapeHtml(title)}</h1>
@@ -199,4 +203,77 @@ h1{font-family:Georgia,serif;font-weight:400;font-size:clamp(1.5rem,3.5vw,2.2rem
   <div class="legend"><span><i class="sw"></i>Confirmada</span><span><i class="sw p"></i>Esperando que la encargada acepte</span>${isToday ? '<span><i class="sw n"></i>Hora actual</span>' : ''}</div>
 </div>
 </body></html>`;
+}
+
+const STATUS_TEXT = {
+  open: ['Conectado', 'El bot está atendiendo el WhatsApp del spa.'],
+  qr: ['Esperando vinculación', 'Escanea el código QR o pide un código de vinculación.'],
+  pairing: ['Esperando el código', 'Escribe el código en el celular del spa.'],
+  starting: ['Conectando…', 'Un momento, se está estableciendo la conexión.'],
+  closed: ['Reconectando…', 'Se perdió la conexión; el bot reintenta solo.'],
+  logged_out: ['Desvinculado', 'La sesión se cerró. Genera un código nuevo para vincular otra vez.'],
+};
+
+/** Página para vincular el WhatsApp del spa (QR o código) y ver el estado de la conexión. */
+export function renderWhatsAppPage({ status, qrSvg, pairingCode, phone, token, businessName, error }) {
+  const tk = escapeHtml(token);
+  const [label, help] = STATUS_TEXT[status] || [status, ''];
+  const waiting = status !== 'open';
+  const linkBox = status === 'open'
+    ? `<div class="ok-box"><div class="big">✅</div><p>Vinculado al número <b>+${escapeHtml(phone)}</b>.</p>
+       <form method="post" action="/admin/whatsapp/logout" onsubmit="return confirm('¿Seguro? El bot dejará de responder hasta que vuelvas a vincular el número.')">
+       <input type="hidden" name="token" value="${tk}"><button class="danger">Desvincular número</button></form></div>`
+    : `<div class="grid">
+        <div class="box"><h2>Opción 1 · Escanear QR</h2>
+          ${pairingCode ? '<p class="muted">Estás usando el código de vinculación.</p>' : (qrSvg ? `<div class="qr">${qrSvg}</div>` : '<p class="muted">Generando código QR…</p>')}
+          <ol><li>Abre WhatsApp Business en el celular del spa.</li><li>Toca <b>⋮</b> o <b>Configuración</b> → <b>Dispositivos vinculados</b>.</li><li>Toca <b>Vincular un dispositivo</b> y escanea este código.</li></ol></div>
+        <div class="box"><h2>Opción 2 · Código de 8 letras</h2>
+          <p class="muted">Útil si abres esta página desde el mismo celular y no puedes escanear.</p>
+          ${pairingCode ? `<div class="code">${escapeHtml(pairingCode.match(/.{1,4}/g).join('-'))}</div>
+            <ol><li>En el celular: <b>Dispositivos vinculados</b> → <b>Vincular un dispositivo</b>.</li><li>Toca <b>Vincular con el número de teléfono</b>.</li><li>Escribe este código.</li></ol>`
+          : `<form method="post" action="/admin/whatsapp/pair"><input type="hidden" name="token" value="${tk}">
+            <label>Número del spa con código de país<input name="phone" inputmode="numeric" placeholder="573001234567" required></label>
+            <button>Pedir código</button></form>`}
+        </div></div>`;
+
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+${waiting ? '<meta http-equiv="refresh" content="8">' : ''}
+<title>WhatsApp · ${escapeHtml(businessName)}</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;background:#f7f2ee;color:#2b2129}
+.top{background:linear-gradient(120deg,#4a2342,#7a4068 55%,#b8708f);color:#fff;padding:1.4rem clamp(1rem,4vw,2.5rem) 4.5rem}
+.top a{color:#fff;opacity:.85;text-decoration:none;font-size:.9rem}
+.logo{font-family:Georgia,serif;font-size:1.6rem}h1{font-family:Georgia,serif;font-weight:400;margin:1rem 0 .2rem}
+.wrap{max-width:900px;margin:-3.2rem auto 2rem;padding:0 1rem}
+.card{background:#fff;border-radius:20px;padding:1.4rem;box-shadow:0 6px 24px #4a234214}
+.state{display:flex;align-items:center;gap:.8rem;margin-bottom:1.2rem}
+.dot{width:14px;height:14px;border-radius:50%;background:${status === 'open' ? '#2f8f6b' : '#c7851c'};box-shadow:0 0 0 5px ${status === 'open' ? '#2f8f6b22' : '#c7851c22'}}
+.state b{font-size:1.15rem}.muted{color:#8a7d86}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:1rem}
+.box{border:1px solid #ece4df;border-radius:16px;padding:1rem 1.2rem}.box h2{font-size:1rem;margin:.2rem 0 .8rem;color:#6d3b5e}
+.qr{display:grid;place-items:center;background:#fff;padding:.5rem}.qr svg{width:100%;max-width:260px;height:auto}
+.code{font:600 2rem ui-monospace,Consolas,monospace;letter-spacing:.15em;text-align:center;background:#f6e9f1;color:#6d3b5e;border-radius:12px;padding:.8rem;margin:.5rem 0}
+ol{padding-left:1.2rem;line-height:1.6;font-size:.92rem}
+label{display:block;font-size:.9rem;color:#8a7d86}
+input{display:block;width:100%;margin:.4rem 0 .8rem;padding:.65rem .8rem;border:1px solid #e0d5cf;border-radius:10px;font:inherit}
+button{background:#6d3b5e;color:#fff;border:0;border-radius:999px;padding:.65rem 1.3rem;font:inherit;font-weight:600;cursor:pointer}
+button.danger{background:#fff;color:#b4231f;border:1px solid #e9b4b2}
+.ok-box{text-align:center;padding:1rem}.ok-box .big{font-size:3rem}
+.err{background:#fdecea;color:#b4231f;border-radius:12px;padding:.7rem 1rem;margin-bottom:1rem}
+.tips{margin-top:1.2rem;font-size:.88rem;color:#5c4f58;background:#fcfaf8;border-radius:14px;padding:1rem 1.2rem}
+.tips h3{margin:.1rem 0 .5rem;font-size:.95rem;color:#6d3b5e}.tips ul{margin:0;padding-left:1.1rem;line-height:1.6}
+</style></head><body>
+<div class="top"><div class="logo">${escapeHtml(businessName)}</div><a href="/admin?token=${encodeURIComponent(token)}">← Volver a la agenda</a><h1>Conexión de WhatsApp</h1></div>
+<div class="wrap"><div class="card">
+  ${error ? `<div class="err">${escapeHtml(error)}</div>` : ''}
+  <div class="state"><span class="dot"></span><div><b>${escapeHtml(label)}</b><div class="muted">${escapeHtml(help)}</div></div></div>
+  ${linkBox}
+  <div class="tips"><h3>Para cuidar el número</h3><ul>
+    <li>Las encargadas deben <b>guardar el número del spa</b> en sus contactos y escribirle una vez.</li>
+    <li>Si respondes un chat a mano desde el celular, el bot se calla en ese chat por 12 horas. Escribe <b>/bot</b> en ese chat para reactivarlo.</li>
+    <li>No uses este número para mensajes masivos ni para escribir a quien no lo ha contactado.</li>
+    <li>No cierres la sesión desde el celular salvo que quieras desconectar el bot.</li>
+  </ul></div>
+</div></div></body></html>`;
 }

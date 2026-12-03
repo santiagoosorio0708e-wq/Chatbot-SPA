@@ -11,9 +11,14 @@
   "scripts": {
     "start": "node src/index.js",
     "chat": "node scripts/chat.js",
-    "test": "node --test"
+    "test": "node --test",
+    "postinstall": "node scripts/fix-baileys.js"
   },
   "dependencies": {
-    "express": "^4.21.2"
+    "@whiskeysockets/baileys": "6.7.24",
+    "express": "^4.21.2",
+    "pg": "^8.23.1",
+    "pino": "^9.14.0",
+    "qrcode": "^1.5.4"
   }
 }

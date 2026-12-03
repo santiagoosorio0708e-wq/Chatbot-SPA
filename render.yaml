@@ -9,18 +9,9 @@ services:
     healthCheckPath: /health
     autoDeploy: true
     envVars:
-      # --- Base de datos (obligatoria en Render: el disco gratuito se borra) ---
+      # --- Base de datos (obligatoria: guarda las citas y la sesión de WhatsApp) ---
       - key: DATABASE_URL
         sync: false
-      # --- WhatsApp Cloud API (Meta) ---
-      - key: WHATSAPP_TOKEN
-        sync: false
-      - key: WHATSAPP_PHONE_NUMBER_ID
-        sync: false
-      - key: WHATSAPP_APP_SECRET
-        sync: false
-      - key: WHATSAPP_VERIFY_TOKEN
-        generateValue: true
       # --- Encargadas: WhatsApp con código de país (ej. 573001234567) ---
       - key: WORKER_PHONE_YURI
         sync: false
@@ -28,12 +19,7 @@ services:
         sync: false
       - key: WORKER_PHONE_MARIA
         sync: false
-      # Plantilla aprobada en Meta para avisos fuera de la ventana de 24 h (opcional)
-      - key: WORKER_TEMPLATE_NAME
-        value: nueva_cita
-      - key: WORKER_TEMPLATE_LANG
-        value: es
-      # --- Panel de agenda (/admin?token=...) ---
+      # --- Panel de agenda y vinculación de WhatsApp (/admin?token=...) ---
       - key: ADMIN_TOKEN
         generateValue: true
       # --- Negocio ---

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createConversation } from '../src/conversation.js';
 import { SchedulerError } from '../src/schedulerClient.js';
-import { createWorkerDesk } from '../src/workers.js';
+import { createWorkerDesk, parseWorkerAnswer } from '../src/workers.js';
 
 const YURI = '573001112233';
 const CLIENT = '573009998877';
@@ -28,14 +28,13 @@ function fakes() {
       a.status = accept ? 'booked' : 'rejected';
       return { ...a };
     },
+    workerPending: async (worker) => [...appts.values()].filter((a) => a.worker === worker && a.status === 'pending'),
     dayAgenda: async () => [...appts.values()].filter((a) => a.status === 'pending' || a.status === 'booked'),
     clientAppointments: async () => [],
   };
   const sent = [];
   const whatsapp = {
-    sendText: async (to, body) => { sent.push({ to, kind: 'text', body }); return { ok: true }; },
-    sendButtons: async (to, body, buttons) => { sent.push({ to, kind: 'buttons', body, buttons }); return { ok: true }; },
-    sendTemplate: async (to, name, lang, params, payloads) => { sent.push({ to, kind: 'template', name, params, payloads }); return { ok: true }; },
+    sendText: async (to, body) => { sent.push({ to, body }); return { ok: true, id: `wamid-${sent.length}` }; },
   };
   return { scheduler, whatsapp, sent, appts };
 }
@@ -64,52 +63,69 @@ test('flujo completo: clienta agenda, Yuri acepta, la clienta recibe confirmaci�
   await flush();
 
   const msg = f.sent.find((m) => m.to === YURI);
-  assert.equal(msg.kind, 'buttons');
   assert.match(msg.body, /Cliente: \*Ana\*/);
   assert.match(msg.body, /2:00 pm a 4:00 pm/);
-  assert.deepEqual(msg.buttons.map((b) => b.id), ['accept:1', 'reject:1']);
+  assert.match(msg.body, /\*SI\* para aceptar/);
 
-  const yuriReply = await desk.handleResponse(YURI, 'accept:1');
+  const yuriReply = await desk.handleText('yuri', 'Sí');
   assert.match(yuriReply[0], /aceptada/);
   const toClient = f.sent.find((m) => m.to === CLIENT);
   assert.match(toClient.body, /Yuri\* confirmó tu cita/);
 
-  // Tocar otra vez el botón no cambia nada
-  assert.match((await desk.handleResponse(YURI, 'reject:1'))[0], /Ya habías respondido/);
+  // Responder otra vez no cambia nada
+  assert.match((await desk.handleText('yuri', 'no 1'))[0], /Ya habías respondido/);
 });
 
 test('si Yuri rechaza, la clienta recibe que no hay disponibilidad por un asunto pendiente', async () => {
   const f = fakes();
   const desk = createWorkerDesk({ ...f, workerPhones: { yuri: YURI }, now });
   await f.scheduler.book({ worker: 'yuri', date: '2026-12-04', time: '14:00', client_phone: CLIENT, client_name: 'Ana', require_confirmation: true });
-  const reply = await desk.handleResponse(YURI, 'reject:1');
+  const reply = await desk.handleText('yuri', 'NO');
   assert.match(reply[0], /rechazada/);
   const toClient = f.sent.find((m) => m.to === CLIENT);
   assert.match(toClient.body, /Yuri\* no tiene disponibilidad .* porque tiene un asunto pendiente/);
   assert.equal(f.appts.get(1).status, 'rejected');
 });
 
-test('solo la encargada de la cita puede responder', async () => {
+test('con varias citas sin responder pide el código, o usa el aviso citado', async () => {
   const f = fakes();
   const desk = createWorkerDesk({ ...f, workerPhones: { yuri: YURI }, now });
+  const a1 = await f.scheduler.book({ worker: 'yuri', date: '2026-12-04', time: '08:00', client_phone: CLIENT, client_name: 'Ana', require_confirmation: true });
+  const a2 = await f.scheduler.book({ worker: 'yuri', date: '2026-12-04', time: '14:00', client_phone: '573005555555', client_name: 'Bea', require_confirmation: true });
+  await desk.notifyNewAppointment(a1);
+  await desk.notifyNewAppointment(a2);
+
+  const ask = await desk.handleText('yuri', 'si');
+  assert.match(ask[0], /2 citas sin responder/);
+  assert.match(ask[0], /#1 — Ana/);
+  assert.equal(f.appts.get(1).status, 'pending');
+
+  // Responder citando el aviso de Bea (wamid-2)
+  assert.match((await desk.handleText('yuri', 'no', 'wamid-2'))[0], /#2 rechazada/);
+  // Con código explícito
+  assert.match((await desk.handleText('yuri', 'si #1'))[0], /#1 aceptada/);
+  assert.match((await desk.handleText('yuri', 'si'))[0], /No tienes citas pendientes/);
+});
+
+test('una encargada no puede responder la cita de otra', async () => {
+  const f = fakes();
+  const desk = createWorkerDesk({ ...f, workerPhones: { yuri: YURI, ivon: '573002223344' }, now });
   await f.scheduler.book({ worker: 'yuri', date: '2026-12-04', time: '14:00', client_phone: CLIENT, client_name: 'Ana', require_confirmation: true });
-  assert.match((await desk.handleResponse(CLIENT, 'accept:1'))[0], /solo lo puede usar la encargada/);
+  assert.match((await desk.handleText('ivon', 'si 1'))[0], /no está a tu nombre/);
   assert.equal(f.appts.get(1).status, 'pending');
 });
 
-test('fuera de la ventana de 24 h se usa la plantilla aprobada', async () => {
-  const f = fakes();
-  const desk = createWorkerDesk({ ...f, workerPhones: { yuri: YURI }, template: { name: 'nueva_cita', lang: 'es' }, now });
-  const a = await f.scheduler.book({ worker: 'yuri', date: '2026-12-04', time: '14:00', client_phone: CLIENT, client_name: 'Ana', require_confirmation: true });
-  await desk.notifyNewAppointment(a);
-  assert.equal(f.sent[0].kind, 'template');
-  assert.deepEqual(f.sent[0].params, ['Yuri', 'Ana', 'viernes 4 de diciembre', '2:00 pm a 4:00 pm']);
-  assert.deepEqual(f.sent[0].payloads, ['accept:1', 'reject:1']);
-
-  // Si Yuri escribió hace poco, se usan botones normales (sin costo)
-  desk.noteInbound(YURI);
-  await desk.notifyNewAppointment(a);
-  assert.equal(f.sent[1].kind, 'buttons');
+test('interpreta las respuestas de las encargadas', () => {
+  assert.deepEqual(parseWorkerAnswer('Sí!'), { accept: true, id: null });
+  assert.deepEqual(parseWorkerAnswer('1'), { accept: true, id: null });
+  assert.deepEqual(parseWorkerAnswer('2'), { accept: false, id: null });
+  assert.deepEqual(parseWorkerAnswer('SI 12'), { accept: true, id: 12 });
+  assert.deepEqual(parseWorkerAnswer('no #7'), { accept: false, id: 7 });
+  assert.deepEqual(parseWorkerAnswer('no puedo'), { accept: false, id: null });
+  assert.deepEqual(parseWorkerAnswer('ok 👍'), { accept: true, id: null });
+  assert.equal(parseWorkerAnswer('hoy'), null);
+  assert.equal(parseWorkerAnswer('si mañana tengo citas?'), null);
+  assert.equal(parseWorkerAnswer('15/12'), null);
 });
 
 test('sin número configurado la cita se confirma sola', async () => {

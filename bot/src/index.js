@@ -3,19 +3,25 @@ import { createConversation } from './conversation.js';
 import { createSchedulerClient } from './schedulerClient.js';
 import { createApp } from './server.js';
 import { createWhatsApp } from './whatsapp.js';
+import { acquireSingleInstanceLock, createPool } from './waSession.js';
 import { createWorkerDesk } from './workers.js';
 
 const scheduler = createSchedulerClient(config.schedulerUrl);
+const pool = createPool(config.databaseUrl);
+
+let app;
 const whatsapp = createWhatsApp({
-  token: config.whatsappToken,
-  phoneNumberId: config.phoneNumberId,
-  graphVersion: config.graphVersion,
+  pool,
+  authDir: config.waAuthDir,
+  dryRun: !config.whatsappEnabled,
+  onMessage: (msg) => app.handleIncoming(msg),
+  // Aprender el identificador interno (@lid) de cada encargada para reconocerla siempre.
+  onOpen: async () => { for (const p of desk.phones()) await whatsapp.learnLid(p); },
 });
 const desk = createWorkerDesk({
   scheduler,
   whatsapp,
   workerPhones: config.workerPhones,
-  template: config.workerTemplate,
   businessName: config.businessName,
   timezone: config.timezone,
 });
@@ -29,19 +35,46 @@ const conversation = createConversation({
   onCancelled: desk.notifyCancellation,
 });
 
-const app = createApp({ conversation, whatsapp, scheduler, desk, config });
+app = createApp({ conversation, whatsapp, scheduler, desk, config });
 
-app.listen(config.port, () => {
+let lock = null;
+const server = app.listen(config.port, async () => {
   console.log(`Bot escuchando en el puerto ${config.port}`);
-  if (!config.whatsappToken) console.warn('⚠️  Falta WHATSAPP_TOKEN: no se enviarán mensajes reales.');
-  if (!config.appSecret) console.warn('⚠️  Falta WHATSAPP_APP_SECRET: no se valida la firma de Meta.');
+  if (!config.adminToken) console.warn('⚠️  Falta ADMIN_TOKEN: el panel y la vinculación de WhatsApp quedan desactivados.');
   for (const [id, phone] of Object.entries(config.workerPhones)) {
     if (!phone) console.warn(`⚠️  Sin WORKER_PHONE_${id.toUpperCase()}: las citas de ${id} se confirman solas.`);
   }
 
   if (config.keepAliveUrl) {
-    const ping = () => fetch(`${config.keepAliveUrl}/health`).catch(() => {});
-    setInterval(ping, 10 * 60_000);
+    setInterval(() => fetch(`${config.keepAliveUrl}/health`).catch(() => {}), 10 * 60_000);
     console.log(`Keep-alive activo: ${config.keepAliveUrl}/health cada 10 min`);
   }
+
+  if (!config.whatsappEnabled) {
+    console.warn('⚠️  WHATSAPP=off: no se conecta a WhatsApp; los mensajes se muestran aquí.');
+    return;
+  }
+  try {
+    lock = await acquireSingleInstanceLock(pool);
+    if (!shuttingDown) whatsapp.start();
+  } catch (err) {
+    console.error('No se pudo tomar el candado de WhatsApp', err);
+  }
 });
+
+// Render envía SIGTERM al desplegar: cerrar WhatsApp con calma y soltar el candado
+// para que la versión nueva se conecte sin que haya dos sesiones a la vez.
+let shuttingDown = false;
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`${signal} recibido: cerrando WhatsApp…`);
+  const force = setTimeout(() => process.exit(0), 10_000);
+  force.unref();
+  await whatsapp.stop().catch(() => {});
+  await lock?.release().catch(() => {});
+  await pool?.end().catch(() => {});
+  server.close(() => process.exit(0));
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

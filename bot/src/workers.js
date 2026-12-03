@@ -1,50 +1,102 @@
 // Comunicación con las encargadas (Yuri, Ivon, Maria) por WhatsApp:
-// les avisa de cada cita nueva con botones Aceptar / Rechazar y le cuenta
+// les avisa de cada cita nueva, ellas responden SI o NO, y el bot le cuenta
 // a la clienta lo que decidieron.
 import { fmt12, fmtDate, normalize, parseDate, todayIn } from './parsers.js';
 import { SchedulerError } from './schedulerClient.js';
 
 export const digits = (phone) => String(phone || '').replace(/\D/g, '');
 
-// WhatsApp solo deja enviar mensajes libres (como los botones) si la persona
-// nos escribió en las últimas 24 h. Fuera de esa ventana hay que usar una plantilla.
-const WINDOW_MS = 23.5 * 60 * 60 * 1000;
-const RESPONSE = /^(accept|reject):(\d+)$/;
+const YES = /^(si|1|acepto|aceptar|aceptada|aceptado|confirmo|confirmar|confirmada|ok|okay|dale|listo|claro)$/;
+const NO = /^(no|2|rechazo|rechazar|rechazada|rechazado|no puedo)$/;
+
+/** "si", "SI 12", "no #12", "Sí!" -> { accept, id } ; cualquier otra cosa -> null */
+export function parseWorkerAnswer(text) {
+  const t = normalize(text).replace(/[.!¡¿?,👍✅❌]/gu, ' ').replace(/\s+/g, ' ').trim();
+  if (t === '1' || t === '2') return { accept: t === '1', id: null };
+  const m = t.match(/^(.*?)(?:\s*(?:cita\s*)?#?\s*(\d+))?$/);
+  const word = m?.[1]?.trim();
+  if (!word) return null;
+  const id = m[2] ? Number(m[2]) : null;
+  if (YES.test(word)) return { accept: true, id };
+  if (NO.test(word)) return { accept: false, id };
+  return null;
+}
 
 export function createWorkerDesk({
-  scheduler, whatsapp, workerPhones = {}, template = {}, businessName = 'Spa Diosa',
+  scheduler, whatsapp, workerPhones = {}, businessName = 'Spa Diosa',
   timezone = 'America/Bogota', now = () => new Date(), logger = console,
 }) {
   const phones = Object.fromEntries(
     Object.entries(workerPhones).map(([id, p]) => [id, digits(p)]).filter(([, p]) => p),
   );
   const byPhone = Object.fromEntries(Object.entries(phones).map(([id, p]) => [p, id]));
-  const lastInbound = new Map();
+  const noticeToAppt = new Map(); // id del mensaje de aviso -> id de la cita (para respuestas citadas)
 
   const when = (a) => `${fmt12(a.start)} a ${fmt12(a.end)}`;
+
+  async function respond(workerId, id, accept) {
+    let a;
+    try {
+      a = await scheduler.respond(id, workerId, accept);
+    } catch (err) {
+      if (!(err instanceof SchedulerError)) throw err;
+      if (err.code === 'already_responded') {
+        const st = err.body.appointment?.status;
+        if (st === 'cancelled') return [`ℹ️ La cita #${id} ya la había cancelado la clienta.`];
+        return [`ℹ️ Ya habías respondido la cita #${id} (${st === 'booked' ? 'aceptada' : 'rechazada'}).`];
+      }
+      if (err.code === 'wrong_worker') return [`La cita #${id} no está a tu nombre.`];
+      if (err.code === 'not_found') return [`No encontré la cita #${id}.`];
+      throw err;
+    }
+
+    if (a.status === 'booked') {
+      await whatsapp.sendText(a.client_phone, [
+        `✅ ¡Buenas noticias, ${a.client_name}! *${a.worker_name}* confirmó tu cita:`,
+        '',
+        `📅 *${fmtDate(a.date)}*`,
+        `🕐 *${when(a)}*`,
+        '',
+        `¡Te esperamos en *${businessName}*! 💆‍♀️`,
+      ].join('\n'));
+      return [`✅ Cita #${a.id} aceptada. Ya le confirmamos a ${a.client_name}.`];
+    }
+
+    await whatsapp.sendText(a.client_phone, [
+      `😔 Lo sentimos, ${a.client_name}. *${a.worker_name}* no tiene disponibilidad el ${fmtDate(a.date)} a las ${fmt12(a.start)} porque tiene un asunto pendiente.`,
+      '',
+      'Escribe *agendar* para elegir otro horario o a otra de nuestras encargadas.',
+    ].join('\n'));
+    return [`❌ Cita #${a.id} rechazada. Le avisamos a ${a.client_name} y ese horario quedó libre.`];
+  }
+
+  async function agenda(workerId, text) {
+    const t = normalize(text);
+    const today = todayIn(timezone, now());
+    const date = /agenda|citas/.test(t) && !parseDate(text, today) ? today : parseDate(text, today);
+    if (!date) {
+      return [[
+        'Hola 👋 Este número está registrado como encargada.',
+        '',
+        '• Para responder una cita nueva escribe *SI* o *NO*.',
+        '  Si tienes varias sin responder, agrega el código: *SI 12*.',
+        '• Para ver tus citas escribe *hoy*, *mañana* o una fecha (ej. *15/12*).',
+      ].join('\n')];
+    }
+    const list = (await scheduler.dayAgenda(date)).filter((a) => a.worker === workerId);
+    if (!list.length) return [`📅 No tienes citas el ${fmtDate(date)}.`];
+    return [`📅 Tus citas del ${fmtDate(date)}:\n\n${list.map((a) => `• *${when(a)}* — ${a.client_name}${a.status === 'pending' ? ' ⏳ (sin responder)' : ''} #${a.id}`).join('\n')}`];
+  }
 
   return {
     hasPhone: (workerId) => Boolean(phones[workerId]),
     workerFor: (phone) => byPhone[digits(phone)] || null,
-    isResponse: (buttonId) => RESPONSE.test(buttonId || ''),
-    noteInbound: (phone) => lastInbound.set(digits(phone), now().getTime()),
+    phones: () => Object.values(phones),
 
     async notifyNewAppointment(a) {
       const to = phones[a.worker];
       if (!to) return;
-      const buttons = [{ id: `accept:${a.id}`, title: '✅ Aceptar' }, { id: `reject:${a.id}`, title: '❌ Rechazar' }];
-      const inWindow = now().getTime() - (lastInbound.get(to) || 0) < WINDOW_MS;
-
-      if (template.name && !inWindow) {
-        const r = await whatsapp.sendTemplate(
-          to, template.name, template.lang || 'es',
-          [a.worker_name, a.client_name, fmtDate(a.date), when(a)],
-          buttons.map((b) => b.id),
-        );
-        if (r.ok) return;
-        logger.warn(`[encargadas] Falló la plantilla para ${a.worker_name}; intento con botones.`);
-      }
-      await whatsapp.sendButtons(to, [
+      const r = await whatsapp.sendText(to, [
         `🔔 *Nueva cita en ${businessName}*`,
         '',
         `Hola ${a.worker_name}, te agendaron una cita:`,
@@ -54,62 +106,39 @@ export function createWorkerDesk({
         `🕐 Hora: *${when(a)}*`,
         `🔖 Código: #${a.id}`,
         '',
-        '¿La aceptas?',
-      ].join('\n'), buttons);
-    },
-
-    /** La encargada tocó Aceptar o Rechazar. Devuelve la respuesta para ella. */
-    async handleResponse(from, buttonId) {
-      const [, action, id] = buttonId.match(RESPONSE);
-      const workerId = byPhone[digits(from)];
-      if (!workerId) return ['Este botón solo lo puede usar la encargada de la cita.'];
-
-      let a;
-      try {
-        a = await scheduler.respond(Number(id), workerId, action === 'accept');
-      } catch (err) {
-        if (!(err instanceof SchedulerError)) throw err;
-        if (err.code === 'already_responded') {
-          const st = err.body.appointment?.status;
-          if (st === 'cancelled') return [`ℹ️ La cita #${id} ya la había cancelado la clienta.`];
-          return [`ℹ️ Ya habías respondido la cita #${id} (${st === 'booked' ? 'aceptada' : 'rechazada'}).`];
-        }
-        if (err.code === 'wrong_worker') return [`La cita #${id} no está a tu nombre.`];
-        if (err.code === 'not_found') return [`No encontré la cita #${id}.`];
-        throw err;
-      }
-
-      if (a.status === 'booked') {
-        await whatsapp.sendText(a.client_phone, [
-          `✅ ¡Buenas noticias, ${a.client_name}! *${a.worker_name}* confirmó tu cita:`,
-          '',
-          `📅 *${fmtDate(a.date)}*`,
-          `🕐 *${when(a)}*`,
-          '',
-          `¡Te esperamos en *${businessName}*! 💆‍♀️`,
-        ].join('\n'));
-        return [`✅ Cita #${a.id} aceptada. Ya le confirmamos a ${a.client_name}.`];
-      }
-
-      await whatsapp.sendText(a.client_phone, [
-        `😔 Lo sentimos, ${a.client_name}. *${a.worker_name}* no tiene disponibilidad el ${fmtDate(a.date)} a las ${fmt12(a.start)} porque tiene un asunto pendiente.`,
-        '',
-        'Escribe *agendar* para elegir otro horario o a otra de nuestras encargadas.',
+        '¿La aceptas? Responde:',
+        '✅ *SI* para aceptar',
+        '❌ *NO* para rechazar',
       ].join('\n'));
-      return [`❌ Cita #${a.id} rechazada. Le avisamos a ${a.client_name} y ese horario quedó libre.`];
+      if (r?.id) {
+        noticeToAppt.set(r.id, a.id);
+        if (noticeToAppt.size > 500) noticeToAppt.delete(noticeToAppt.keys().next().value);
+      }
+      if (!r?.ok) logger.error(`[encargadas] No se pudo avisar a ${a.worker_name} de la cita #${a.id}.`);
     },
 
-    /** Mensajes de texto que escribe una encargada: ver su agenda. */
-    async handleText(workerId, text) {
-      const t = normalize(text);
-      const today = todayIn(timezone, now());
-      const date = /agenda|citas/.test(t) && !parseDate(text, today) ? today : parseDate(text, today);
-      if (!date) {
-        return ['Hola 👋 Este número está registrado como encargada.\n\nEscribe *hoy*, *mañana* o una fecha (ej. *15/12*) para ver tus citas.\n\nTip: si escribes cualquier cosa aquí cada mañana, los avisos de citas te llegan con botones y sin costo.'];
+    /** Mensaje de una encargada: respuesta SI/NO a una cita, o consulta de su agenda. */
+    async handleText(workerId, text, quotedId = null) {
+      const answer = parseWorkerAnswer(text);
+      if (!answer) return agenda(workerId, text);
+
+      let id = answer.id || noticeToAppt.get(quotedId) || null;
+      if (!id) {
+        const pending = await scheduler.workerPending(workerId);
+        if (!pending.length) return ['No tienes citas pendientes por responder 👍'];
+        if (pending.length > 1) {
+          const word = answer.accept ? 'SI' : 'NO';
+          return [[
+            `Tienes ${pending.length} citas sin responder. ¿Cuál quieres ${answer.accept ? 'aceptar' : 'rechazar'}?`,
+            '',
+            ...pending.map((a) => `• #${a.id} — ${a.client_name}, ${fmtDate(a.date)} a las ${fmt12(a.start)}`),
+            '',
+            `Responde por ejemplo *${word} ${pending[0].id}*`,
+          ].join('\n')];
+        }
+        id = pending[0].id;
       }
-      const list = (await scheduler.dayAgenda(date)).filter((a) => a.worker === workerId);
-      if (!list.length) return [`📅 No tienes citas el ${fmtDate(date)}.`];
-      return [`📅 Tus citas del ${fmtDate(date)}:\n\n${list.map((a) => `• *${when(a)}* — ${a.client_name}${a.status === 'pending' ? ' ⏳ (sin responder)' : ''} #${a.id}`).join('\n')}`];
+      return respond(workerId, id, answer.accept);
     },
 
     async notifyCancellation(a) {

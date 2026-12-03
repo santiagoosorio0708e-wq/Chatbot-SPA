@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import express from 'express';
-import { renderAdminPage } from './adminPage.js';
+import QRCode from 'qrcode';
+import { renderAdminPage, renderWhatsAppPage } from './adminPage.js';
 import { todayIn } from './parsers.js';
-import { extractMessages, isValidSignature } from './whatsapp.js';
 
 function safeEqual(a, b) {
   const x = Buffer.from(String(a || ''));
@@ -12,69 +12,56 @@ function safeEqual(a, b) {
 
 export function createApp({ conversation, whatsapp, scheduler, desk, config, logger = console }) {
   const app = express();
-  app.use(express.json({ verify: (req, _res, buf) => { req.rawBody = buf; } }));
+  app.use(express.json());
+  app.use(express.urlencoded({ extended: false }));
 
-  // Mensajes de una misma clienta se procesan en orden, uno tras otro.
+  // Mensajes de una misma persona se procesan en orden, uno tras otro.
   const queues = new Map();
-  const seen = new Set();
-
-  function enqueue(phone, task) {
-    const prev = queues.get(phone) || Promise.resolve();
-    const next = prev.then(task).catch((err) => logger.error('[queue]', err));
-    queues.set(phone, next);
-    next.finally(() => { if (queues.get(phone) === next) queues.delete(phone); });
+  function enqueue(key, task) {
+    const prev = queues.get(key) || Promise.resolve();
+    const next = prev.then(task).catch((err) => { logger.error('[cola]', err); return []; });
+    queues.set(key, next);
+    next.finally(() => { if (queues.get(key) === next) queues.delete(key); });
     return next;
   }
 
-  /** Decide quién atiende el mensaje: respuesta de encargada, encargada o clienta. */
-  async function route({ from, text, buttonId, profileName }) {
-    if (desk.isResponse(buttonId)) return desk.handleResponse(from, buttonId);
+  /** Decide quién atiende el mensaje: una encargada o una clienta. */
+  async function route({ from, text, quotedId, profileName }) {
     const workerId = desk.workerFor(from);
-    if (workerId) return text ? desk.handleText(workerId, text) : [];
+    if (workerId) return text ? desk.handleText(workerId, text, quotedId) : [];
     if (!text) return ['Por ahora solo puedo leer mensajes de texto 🙏. Escribe *menu* para ver las opciones.'];
     return conversation.handle(from, text, profileName);
   }
 
+  /** Mensaje entrante de WhatsApp (lo llama la conexión de whatsapp.js). */
+  async function handleIncoming(msg) {
+    await enqueue(msg.from, async () => {
+      const replies = await route(msg);
+      for (const r of replies) {
+        if (msg.stillAutomatic && !msg.stillAutomatic()) return; // la dueña tomó el chat
+        await whatsapp.sendText(msg.from, r);
+      }
+    });
+  }
+
+  const requireToken = (req, res, next) => {
+    const token = req.query.token || req.body?.token;
+    if (!safeEqual(token, config.adminToken)) return res.sendStatus(404);
+    req.token = String(token);
+    res.set('Cache-Control', 'no-store');
+    next();
+  };
+
   app.get('/', (_req, res) => res.send('Chatbot Spa activo ✅'));
 
+  // Render revisa esta ruta: responde bien aunque WhatsApp esté desvinculado,
+  // para que Render no reinicie el servicio en bucle mientras se escanea el QR.
   app.get('/health', async (_req, res) => {
     try {
       await scheduler.getConfig();
-      res.json({ ok: true });
+      res.json({ ok: true, whatsapp: whatsapp.status().status });
     } catch {
       res.status(503).json({ ok: false, scheduler: 'down' });
-    }
-  });
-
-  // Verificación del webhook (Meta lo llama una sola vez al configurarlo).
-  app.get('/webhook', (req, res) => {
-    const mode = req.query['hub.mode'];
-    const token = req.query['hub.verify_token'];
-    if (mode === 'subscribe' && config.verifyToken && token === config.verifyToken) {
-      return res.status(200).send(req.query['hub.challenge']);
-    }
-    return res.sendStatus(403);
-  });
-
-  // Mensajes entrantes de WhatsApp.
-  app.post('/webhook', (req, res) => {
-    if (!isValidSignature(req.rawBody, req.get('x-hub-signature-256'), config.appSecret)) {
-      return res.sendStatus(401);
-    }
-    res.sendStatus(200); // Meta exige respuesta rápida; procesamos después.
-
-    for (const msg of extractMessages(req.body)) {
-      if (seen.has(msg.id)) continue; // Meta a veces reenvía el mismo mensaje
-      seen.add(msg.id);
-      if (seen.size > 2000) seen.delete(seen.values().next().value);
-
-      if (desk.workerFor(msg.from)) desk.noteInbound(msg.from);
-
-      enqueue(msg.from, async () => {
-        whatsapp.markAsReadTyping(msg.id); // "escribiendo…" mientras respondemos
-        const replies = await route(msg);
-        for (const r of replies) await whatsapp.sendText(msg.from, r);
-      });
     }
   });
 
@@ -83,14 +70,13 @@ export function createApp({ conversation, whatsapp, scheduler, desk, config, log
     if (!config.enableSimulator || !safeEqual(req.get('x-admin-token'), config.adminToken)) {
       return res.sendStatus(404);
     }
-    const { from = 'simulador', text = '', buttonId = null } = req.body || {};
-    const replies = await enqueue(String(from), () => route({ from: String(from), text: String(text), buttonId }));
+    const { from = 'simulador', text = '', quotedId = null } = req.body || {};
+    const replies = await enqueue(String(from), () => route({ from: String(from), text: String(text), quotedId }));
     res.json({ replies });
   });
 
-  // Agenda del día para las encargadas: /admin?token=XXXX&fecha=2026-12-04
-  app.get('/admin', async (req, res) => {
-    if (!safeEqual(req.query.token, config.adminToken)) return res.sendStatus(404);
+  // Agenda del día: /admin?token=XXXX&fecha=2026-12-04
+  app.get('/admin', requireToken, async (req, res) => {
     const today = todayIn(config.timezone);
     const fecha = /^\d{4}-\d{2}-\d{2}$/.test(req.query.fecha || '') ? req.query.fecha : today;
     try {
@@ -98,10 +84,9 @@ export function createApp({ conversation, whatsapp, scheduler, desk, config, log
       const [h, m] = new Intl.DateTimeFormat('en-GB', {
         timeZone: config.timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
       }).format(new Date()).split(':').map(Number);
-      res.set('Cache-Control', 'no-store');
       res.send(renderAdminPage({
-        fecha, today, nowMin: h * 60 + m, cfg, list,
-        token: String(req.query.token), businessName: config.businessName || 'Spa',
+        fecha, today, nowMin: h * 60 + m, cfg, list, token: req.token,
+        businessName: config.businessName || 'Spa', waStatus: whatsapp.status().status,
       }));
     } catch (err) {
       logger.error('[admin]', err);
@@ -109,5 +94,31 @@ export function createApp({ conversation, whatsapp, scheduler, desk, config, log
     }
   });
 
+  // Vincular el número del spa: QR o código de 8 letras.
+  app.get('/admin/whatsapp', requireToken, async (req, res) => {
+    const st = whatsapp.status();
+    const qrSvg = st.qr ? await QRCode.toString(st.qr, { type: 'svg', margin: 1, width: 280 }) : null;
+    res.send(renderWhatsAppPage({
+      ...st, qrSvg, token: req.token, businessName: config.businessName || 'Spa',
+      error: req.query.error ? String(req.query.error) : null,
+    }));
+  });
+
+  app.post('/admin/whatsapp/pair', requireToken, async (req, res) => {
+    const tk = encodeURIComponent(req.token);
+    try {
+      await whatsapp.requestPairingCode(String(req.body.phone || ''));
+      res.redirect(303, `/admin/whatsapp?token=${tk}`);
+    } catch (err) {
+      res.redirect(303, `/admin/whatsapp?token=${tk}&error=${encodeURIComponent(err.message)}`);
+    }
+  });
+
+  app.post('/admin/whatsapp/logout', requireToken, async (req, res) => {
+    await whatsapp.logout();
+    res.redirect(303, `/admin/whatsapp?token=${encodeURIComponent(req.token)}`);
+  });
+
+  app.handleIncoming = handleIncoming;
   return app;
 }

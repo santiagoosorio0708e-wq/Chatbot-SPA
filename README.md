@@ -3,7 +3,11 @@
 Bot de WhatsApp que atiende a las clientas, les pregunta con qué encargada quieren su cita
 (**Yuri**, **Ivon** o **Maria**), revisa la disponibilidad real y **reserva el horario de inmediato** si hay
 cupo. Si la hora está ocupada, propone la hora libre más cercana. Luego le escribe a la encargada desde
-el WhatsApp de Spa Diosa para que **acepte o rechace** la cita con un botón, y le avisa la respuesta a la clienta.
+el WhatsApp de Spa Diosa para que **acepte o rechace** la cita (responde *SI* o *NO*), y le avisa la respuesta a la clienta.
+
+**No usa la API de Meta:** el bot se conecta al WhatsApp del spa como *dispositivo vinculado*, igual que
+WhatsApp Web, escaneando un QR desde el panel. No hay que crear cuentas en Meta, ni plantillas, ni pagar
+por mensaje. Ver [Cuidado del número](#cuidado-del-número-anti-bloqueo).
 
 | Encargada | Duración de cada cita |
 |-----------|-----------------------|
@@ -36,71 +40,70 @@ verifica que solo una gane.
 ```
 Clienta: "cita con Yuri el viernes a las 2 pm"
 Bot → clienta:  📝 Tu cita quedó reservada (#12). Ya le avisamos a Yuri…      (horario bloqueado)
-Bot → Yuri:     🔔 Nueva cita: Ana, viernes 4 de diciembre, 2:00 pm a 4:00 pm   [✅ Aceptar] [❌ Rechazar]
+Bot → Yuri:     🔔 Nueva cita: Ana, viernes 4 de diciembre, 2:00 pm a 4:00 pm
+                ¿La aceptas? Responde ✅ SI para aceptar · ❌ NO para rechazar
 
-Yuri toca ✅ → clienta: "✅ ¡Buenas noticias, Ana! Yuri confirmó tu cita…"
-Yuri toca ❌ → clienta: "😔 Lo sentimos, Ana. Yuri no tiene disponibilidad el viernes 4 de diciembre a las
-                         2:00 pm porque tiene un asunto pendiente. Escribe agendar para elegir otro horario…"
-               (el horario queda libre otra vez)
+Yuri: "si" → clienta: "✅ ¡Buenas noticias, Ana! Yuri confirmó tu cita…"
+Yuri: "no" → clienta: "😔 Lo sentimos, Ana. Yuri no tiene disponibilidad el viernes 4 de diciembre a las
+                       2:00 pm porque tiene un asunto pendiente. Escribe agendar para elegir otro horario…"
+             (el horario queda libre otra vez)
 ```
 
 - Mientras la encargada no responde, la cita queda **pendiente** y el horario sigue bloqueado, así que nadie más puede tomarlo.
-- Solo la encargada de esa cita puede usar los botones, y solo cuenta la primera respuesta.
+- La encargada responde **SI** / **NO** (también entiende *1*/*2*, *acepto*, *ok*, *no puedo*…).
+  Si tiene varias citas sin responder, puede **citar** (responder) el aviso de esa cita, o escribir el código: **SI 12**.
+- Solo la encargada de esa cita puede responderla, y solo cuenta la primera respuesta.
 - Si la clienta cancela, la encargada recibe un aviso.
 - Las encargadas pueden escribirle al bot **hoy**, **mañana** o una fecha (ej. *15/12*) para ver su agenda.
 - Si una encargada no tiene número configurado, sus citas se confirman solas.
 
 Los números se configuran en `WORKER_PHONE_YURI`, `WORKER_PHONE_IVON` y `WORKER_PHONE_MARIA` (con código de país, ej. `573001234567`).
+Cada encargada debe **guardar el número del spa** en sus contactos y escribirle una vez.
 
-### La regla de 24 horas de WhatsApp (importante)
+## Cuidado del número (anti-bloqueo)
 
-WhatsApp solo permite que una empresa envíe mensajes libres, como los de botones, a alguien que le escribió
-en las **últimas 24 horas**. Para avisar a una encargada que no ha escrito hace más de 24 horas hay que usar
-una **plantilla aprobada por Meta**. El bot hace esto automáticamente:
+Conectarse como dispositivo vinculado no es la API oficial de Meta, así que el bot está hecho para
+comportarse como una persona atendiendo su WhatsApp. Es la misma base (Baileys 6.7.24 con su parche de
+entrega) de otro bot que lleva meses funcionando sin bloqueos, con protecciones adicionales:
 
-- Si la encargada escribió en las últimas 24 h, envía el mensaje con botones (gratis).
-- Si no, envía la plantilla `nueva_cita`. Si la plantilla aún no está aprobada, intenta con los botones.
+| Protección | Qué hace |
+|---|---|
+| Navegador normal, sin "en línea" | Se presenta como Chrome en Ubuntu y no se marca en línea al conectar; el celular del spa sigue recibiendo notificaciones. |
+| Ritmo humano | Marca como leído, muestra *escribiendo…* 1–3,5 s según el largo del texto, y deja 0,7–1,5 s entre mensajes. Envía uno a la vez. |
+| Nunca escribe primero a desconocidos | Solo responde a quien escribió, y avisa a las encargadas (que tienen guardado el número). |
+| Freno anti-bucle | Si un chat manda más de 8 mensajes en un minuto o 40 en 10 minutos (por ejemplo otro bot), se le deja de responder 30 min. |
+| Límite por hora | Máximo `WA_MAX_PER_HOUR` mensajes (150) por hora para todo el número. |
+| Atención manual | Si la dueña responde un chat a mano desde el celular, el bot se calla ahí 12 h. Escribir **/bot** en ese chat lo reactiva. |
+| Solo chats individuales | Ignora grupos, estados, canales y difusiones. |
+| Sin mensajes viejos | Al reconectar no responde mensajes de más de 10 minutos. |
+| Sesión persistente | La sesión se guarda en Supabase: reiniciar o desplegar **no** obliga a escanear el QR otra vez (vincular una y otra vez es mala señal). |
+| Una sola conexión | Un candado en Postgres impide que durante un despliegue haya dos conexiones a la vez con la misma sesión. |
+| Reconexión con calma | Si se cae, reintenta con esperas crecientes (hasta 5 min), nunca en ráfaga. |
 
-Crea la plantilla en **Meta Business Suite › WhatsApp Manager › Plantillas de mensajes › Crear plantilla**:
-
-- **Categoría:** Utilidad · **Nombre:** `nueva_cita` · **Idioma:** Español (`es`)
-- **Cuerpo:**
-  ```
-  Hola {{1}}, tienes una nueva cita en Spa Diosa:
-  👤 Cliente: {{2}}
-  📅 Día: {{3}}
-  🕐 Hora: {{4}}
-  ¿La aceptas?
-  ```
-  (ejemplos para la revisión: `Yuri`, `Ana`, `viernes 4 de diciembre`, `2:00 pm a 4:00 pm`)
-- **Botones › Respuesta rápida:** `Aceptar` y `Rechazar` (en ese orden).
-
-La aprobación suele tardar entre minutos y unas horas. Las plantillas de utilidad tienen un costo pequeño por
-mensaje en Colombia; dentro de la ventana de 24 h son gratis. **Consejo:** si cada encargada le escribe
-"hoy" al bot cada mañana, ve su agenda del día y los avisos de ese día le llegan con botones gratis.
+**Buenas prácticas para el spa:** usar un número que ya tenga uso normal (no uno recién creado),
+no enviar mensajes masivos ni publicidad desde ese número, y no cerrar la sesión desde el celular.
 
 ## Velocidad de respuesta
 
 - **Sin inteligencia artificial en el flujo:** las respuestas salen de código propio en milisegundos. Un modelo
   como Gemini o Grok tarda 1 a 5 s por respuesta, cobra por uso y puede inventar horarios o confirmar citas
   que no existen. Para agendar, el código fijo es más rápido y más seguro.
-- Al recibir un mensaje, el bot lo marca como leído y muestra **"escribiendo…"** mientras arma la respuesta.
-- Responde a Meta de inmediato (antes de procesar) y atiende los mensajes de cada persona en orden.
+- La pausa de *escribiendo…* (1–3,5 s) es a propósito, para parecer una persona.
 - **Keep-alive:** en Render el bot se visita solo cada 10 minutos para que el plan gratuito no lo apague
-  (se desactiva con `KEEP_ALIVE=false`).
+  y siga conectado a WhatsApp (se desactiva con `KEEP_ALIVE=false`).
 
 ## Arquitectura
 
 ```
-WhatsApp ──► Meta Cloud API ──► /webhook  ┌──────────── contenedor Docker (Render) ────────────┐
-                                          │  bot/        Node.js + Express                     │
-                                          │              conversación, webhook, panel /admin   │
-                                          │                      │ HTTP interno (127.0.0.1)     │
-                                          │  scheduler/  Python + FastAPI                      │
-                                          │              horarios, duraciones, anti-choques     │
-                                          └──────────────────────┬──────────────────────────────┘
-                                                                 ▼
-                                                     Postgres gratuito (Neon / Supabase)
+WhatsApp del spa ◄─ dispositivo  ┌──────────── contenedor Docker (Render) ────────────┐
+ (vinculado por QR)   vinculado ─►│  bot/        Node.js + Baileys + Express           │
+                                  │              conversación, encargadas, /admin      │
+                                  │                      │ HTTP interno (127.0.0.1)     │
+                                  │  scheduler/  Python + FastAPI                      │
+                                  │              horarios, duraciones, anti-choques     │
+                                  └──────────────────────┬──────────────────────────────┘
+                                                         ▼
+                                       Postgres gratuito (Supabase): citas + sesión de WhatsApp
 ```
 
 - **`bot/`** (Node.js): recibe los mensajes, maneja la conversación y responde por WhatsApp.
@@ -119,6 +122,9 @@ WhatsApp ──► Meta Cloud API ──► /webhook  ┌───────�
 
 `https://TU-APP.onrender.com/admin?token=TU_ADMIN_TOKEN` muestra la agenda del día por encargada,
 con flechas para moverse entre días y enlace directo al WhatsApp de cada clienta.
+
+`https://TU-APP.onrender.com/admin/whatsapp?token=TU_ADMIN_TOKEN` muestra el estado de la conexión y
+permite **vincular el número** (QR o código de 8 letras) o desvincularlo.
 
 ## Probar en tu computador
 
@@ -159,29 +165,21 @@ Debe verse así: `postgresql://usuario:clave@host/db?sslmode=require`. Las tabla
 
 1. Entra a [dashboard.render.com](https://dashboard.render.com) › **New** › **Blueprint**.
 2. Conecta el repositorio `Chatbot-SPA`. Render lee `render.yaml` y crea el servicio **chatbot-spa** (free, Docker).
-3. Completa las variables que pide: `DATABASE_URL`, `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`,
-   `WHATSAPP_APP_SECRET`. `WHATSAPP_VERIFY_TOKEN` y `ADMIN_TOKEN` se generan solos (los ves en *Environment*).
-4. Cuando termine el deploy, abre `https://TU-APP.onrender.com/health`: debe responder `{"ok":true}`.
+3. Completa `DATABASE_URL` y los números de las encargadas. `ADMIN_TOKEN` se genera solo (lo ves en *Environment*).
+4. Cuando termine el deploy, abre `https://TU-APP.onrender.com/health`: debe responder `{"ok":true,…}`.
 
-### 3. Conectar WhatsApp (Meta WhatsApp Cloud API)
+### 3. Vincular el WhatsApp del spa
 
-1. En [developers.facebook.com](https://developers.facebook.com) crea una app de tipo **Business** y agrega el producto **WhatsApp**.
-2. En **WhatsApp › API Setup** copia el **Phone number ID** (`WHATSAPP_PHONE_NUMBER_ID`) y genera un token.
-   El token temporal dura 24 h; para producción crea un **System User** en Meta Business Suite con
-   permiso `whatsapp_business_messaging` y genera un **token permanente** (`WHATSAPP_TOKEN`).
-3. En **App settings › Basic** copia el **App secret** (`WHATSAPP_APP_SECRET`).
-4. En **WhatsApp › Configuration › Webhook**:
-   - Callback URL: `https://TU-APP.onrender.com/webhook`
-   - Verify token: el valor de `WHATSAPP_VERIFY_TOKEN` en Render
-   - Suscríbete al campo **messages**.
-5. Mientras la app esté en modo desarrollo, agrega tu número como destinatario de prueba. Para atender
-   a cualquier clienta, agrega el número real del spa y verifica el negocio en Meta.
+1. Abre `https://TU-APP.onrender.com/admin/whatsapp?token=TU_ADMIN_TOKEN` en un computador.
+2. En el celular del spa: WhatsApp Business › **Dispositivos vinculados** › **Vincular un dispositivo** y escanea el QR.
+   (Si solo tienes el celular, usa la opción **código de 8 letras** › *Vincular con el número de teléfono*.)
+3. La página pasa a **Conectado**. Listo: la sesión queda guardada en la base de datos.
 
 ### 4. Evitar que el bot se duerma
 
-En el plan gratuito, Render apaga el servicio tras 15 minutos sin tráfico y tarda ~1 minuto en despertar.
-El bot trae un **keep-alive** que se visita solo cada 10 minutos, así que no se duerme. Las 750 horas gratuitas
-al mes de Render alcanzan para tenerlo encendido todo el mes. Como respaldo, puedes crear un monitor gratuito en
+En el plan gratuito, Render apaga el servicio tras 15 minutos sin tráfico. El bot trae un **keep-alive** que se
+visita solo cada 10 minutos, así que no se duerme y sigue conectado a WhatsApp. Las 750 horas gratuitas al mes
+de Render alcanzan para tenerlo encendido todo el mes. Como respaldo, puedes crear un monitor gratuito en
 [UptimeRobot](https://uptimerobot.com) que visite `https://TU-APP.onrender.com/health` cada 5 minutos.
 
 ## Configuración (variables de entorno)
@@ -198,7 +196,11 @@ al mes de Render alcanzan para tenerlo encendido todo el mes. Como respaldo, pue
 | `TZ_NEGOCIO` | `America/Bogota` | Zona horaria del spa |
 | `BUSINESS_NAME` | `Spa Diosa` | Nombre que usa el bot al saludar |
 | `WORKER_PHONE_YURI` / `_IVON` / `_MARIA` | vacío | WhatsApp de cada encargada; vacío = se confirma sola |
-| `WORKER_TEMPLATE_NAME` / `_LANG` | `nueva_cita` / `es` | Plantilla para avisos fuera de 24 h |
+| `DATABASE_URL` | vacío | Postgres para citas y sesión de WhatsApp (sin ella: SQLite y carpeta local) |
+| `ADMIN_TOKEN` | vacío | Clave del panel `/admin` y de la vinculación de WhatsApp |
+| `WA_MAX_PER_HOUR` | `150` | Máximo de mensajes enviados por hora |
+| `MANUAL_MUTE_HOURS` | `12` | Horas que el bot se calla en un chat tras una respuesta manual |
+| `WHATSAPP` | activo | `off` para arrancar sin conectarse (pruebas con el simulador) |
 | `KEEP_ALIVE` | activo en Render | `false` para desactivar la auto-visita |
 | `SESSION_TTL_MINUTES` | `30` | Tras este tiempo sin escribir, la conversación reinicia |
 | `ENABLE_SIMULATOR` | `false` | Activa `POST /simulate` (requiere cabecera `x-admin-token`) |
@@ -210,11 +212,14 @@ Ver también [.env.example](.env.example).
 ```
 bot/                      Node.js
   src/index.js            arranque
-  src/server.js           webhook, panel /admin, simulador
+  src/server.js           enrutamiento de mensajes, panel /admin, vinculación, simulador
+  src/adminPage.js        diseño del panel y de la página de vinculación
   src/conversation.js     flujo de la conversación
   src/parsers.js          fechas y horas en español
-  src/whatsapp.js         envío de textos, botones y plantillas; firma de Meta
-  src/workers.js          avisos a las encargadas y sus respuestas Aceptar / Rechazar
+  src/whatsapp.js         conexión con WhatsApp (Baileys) y protecciones anti-bloqueo
+  src/waSession.js        sesión de WhatsApp en Postgres y candado de una sola conexión
+  src/workers.js          avisos a las encargadas y sus respuestas SI / NO
+  scripts/fix-baileys.js  parche de entrega de mensajes de Baileys
   src/schedulerClient.js  cliente del motor de agenda
 scheduler/                Python
   app/config.py           encargadas, duraciones, horario

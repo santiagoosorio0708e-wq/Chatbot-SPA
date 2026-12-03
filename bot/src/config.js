@@ -4,12 +4,12 @@ export const config = {
   timezone: process.env.TZ_NEGOCIO || 'America/Bogota',
   businessName: process.env.BUSINESS_NAME || 'Spa Diosa',
 
-  // WhatsApp Cloud API (Meta)
-  whatsappToken: process.env.WHATSAPP_TOKEN || '',
-  phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
-  verifyToken: process.env.WHATSAPP_VERIFY_TOKEN || '',
-  appSecret: process.env.WHATSAPP_APP_SECRET || '',
-  graphVersion: process.env.GRAPH_API_VERSION || 'v23.0',
+  // La sesión de WhatsApp se guarda en esta base de datos (la misma de las citas).
+  // Sin ella se guarda en la carpeta WA_AUTH_DIR (solo para pruebas en tu computador).
+  databaseUrl: process.env.DATABASE_URL || '',
+  waAuthDir: process.env.WA_AUTH_DIR || 'auth_info',
+  // WHATSAPP=off arranca sin conectarse (útil para probar con el simulador).
+  whatsappEnabled: process.env.WHATSAPP !== 'off',
 
   // Números de WhatsApp de las encargadas (con código de país, ej. 573001234567).
   // Si una no tiene número, sus citas se confirman solas sin preguntarle.
@@ -18,13 +18,8 @@ export const config = {
     ivon: process.env.WORKER_PHONE_IVON || '',
     maria: process.env.WORKER_PHONE_MARIA || '',
   },
-  // Plantilla aprobada en Meta para avisar a las encargadas fuera de la ventana de 24 h.
-  workerTemplate: {
-    name: process.env.WORKER_TEMPLATE_NAME || '',
-    lang: process.env.WORKER_TEMPLATE_LANG || 'es',
-  },
 
-  // Panel de agenda para las encargadas y simulador de pruebas
+  // Panel de agenda, vinculación de WhatsApp y simulador de pruebas
   adminToken: process.env.ADMIN_TOKEN || '',
   enableSimulator: process.env.ENABLE_SIMULATOR === 'true',
 
@@ -32,6 +27,6 @@ export const config = {
   sessionTtlMin: Number(process.env.SESSION_TTL_MINUTES || 30),
 
   // Render (plan gratuito) apaga el servicio tras 15 min sin visitas; el bot se
-  // visita solo cada 10 min para responder siempre al instante.
+  // visita solo cada 10 min para seguir conectado a WhatsApp y responder al instante.
   keepAliveUrl: process.env.KEEP_ALIVE === 'false' ? '' : (process.env.KEEP_ALIVE_URL || process.env.RENDER_EXTERNAL_URL || ''),
 };

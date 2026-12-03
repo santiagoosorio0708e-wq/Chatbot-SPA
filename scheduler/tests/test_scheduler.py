@@ -158,6 +158,15 @@ def test_aceptar_confirma(db):
     assert service.client_appointments(db, "573001")[0]["status"] == "booked"
 
 
+def test_pendientes_por_encargada(db):
+    a = service.book(db, "yuri", DAY, hm("08:00"), "573001", "Ana", require_confirmation=True)
+    service.book(db, "yuri", DAY, hm("14:00"), "573002", "Bea", require_confirmation=True)
+    service.book(db, "ivon", DAY, hm("08:00"), "573003", "Cata", require_confirmation=True)
+    assert [x["client_name"] for x in service.worker_pending(db, "Yuri")] == ["Ana", "Bea"]
+    service.respond(db, a["id"], "yuri", True)
+    assert [x["client_name"] for x in service.worker_pending(db, "yuri")] == ["Bea"]
+
+
 # ---------- API HTTP ----------
 
 def test_api_flujo_completo(client):
@@ -178,3 +187,8 @@ def test_api_flujo_completo(client):
     assert client.delete(f"/appointments/{appt_id}", params={"phone": "999"}).status_code == 404
     assert client.delete(f"/appointments/{appt_id}", params={"phone": "573001"}).status_code == 200
     assert client.get("/appointments", params={"phone": "573001"}).json() == []
+
+    client.post("/appointments", json={"worker": "ivon", "date": DAY.isoformat(), "time": "08:00",
+                                       "client_phone": "573004", "client_name": "Dani", "require_confirmation": True})
+    pend = client.get("/appointments", params={"worker": "ivon", "status": "pending"}).json()
+    assert [x["client_name"] for x in pend] == ["Dani"]
