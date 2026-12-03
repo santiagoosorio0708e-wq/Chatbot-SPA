@@ -1,0 +1,19 @@
+{
+  "name": "chatbot-spa-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Bot de WhatsApp para agendar citas del spa",
+  "type": "module",
+  "main": "src/index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "chat": "node scripts/chat.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}

@@ -1,0 +1,43 @@
+# Blueprint de Render: crea el servicio web gratuito con Docker.
+# En Render: New > Blueprint > selecciona este repositorio.
+services:
+  - type: web
+    name: chatbot-spa
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      # --- Base de datos (obligatoria en Render: el disco gratuito se borra) ---
+      - key: DATABASE_URL
+        sync: false
+      # --- WhatsApp Cloud API (Meta) ---
+      - key: WHATSAPP_TOKEN
+        sync: false
+      - key: WHATSAPP_PHONE_NUMBER_ID
+        sync: false
+      - key: WHATSAPP_APP_SECRET
+        sync: false
+      - key: WHATSAPP_VERIFY_TOKEN
+        generateValue: true
+      # --- Panel de agenda (/admin?token=...) ---
+      - key: ADMIN_TOKEN
+        generateValue: true
+      # --- Negocio ---
+      - key: BUSINESS_NAME
+        value: el Spa
+      - key: TZ_NEGOCIO
+        value: America/Bogota
+      - key: WORK_BLOCKS
+        value: "07:30-12:00,13:30-18:00"
+      - key: WORK_DAYS
+        value: "1,2,3,4,5,6"
+      - key: DURATION_YURI
+        value: "120"
+      - key: DURATION_IVON
+        value: "180"
+      - key: DURATION_MARIA
+        value: "150"
+      - key: BUFFER_MINUTES
+        value: "0"
