@@ -4,10 +4,11 @@
 // Antes de guardar, el bot repite la cita con la fecha completa ("hoy, jueves 3 de
 // diciembre a las 2:00 pm") para que la clienta vea exactamente qué entendió.
 import {
-  addDays, fmt12, fmtDate, fmtDateRel, fmtDuration, normalize, parseDate, parseName, parseService,
-  parseTime, todayIn,
-} from './parsers.js';
-import { SchedulerError } from './schedulerClient.js';
+  addDays, fmt12, fmtDate, fmtDateRel, fmtDuration, parseDate, parseTime, todayIn,
+} from '../domain/calendar.js';
+import { parseName, parseService } from '../domain/clientRequest.js';
+import { normalize } from '../domain/text.js';
+import { AgendaError } from './ports.js';
 
 const STATE = {
   IDLE: 'idle',
@@ -50,7 +51,7 @@ const num = (i) => (i >= 1 && i <= 9 ? `${i}️⃣` : `${i}.`);
 const tidy = (text) => String(text).trim().replace(/\s+/g, ' ');
 
 export function createConversation({
-  scheduler,
+  agenda,
   timezone = 'America/Bogota',
   businessName = 'Spa Diosa',
   sessionTtlMin = 30,
@@ -124,7 +125,7 @@ export function createConversation({
   const dateText = (iso) => fmtDateRel(iso, today()); // "hoy, jueves 3 de diciembre"
 
   async function workers() {
-    return (await scheduler.getConfig()).workers;
+    return (await agenda.getConfig()).workers;
   }
 
   async function workerInfo(id) {
@@ -132,7 +133,7 @@ export function createConversation({
   }
 
   async function hoursText() {
-    const blocks = (await scheduler.getConfig()).work_blocks;
+    const blocks = (await agenda.getConfig()).work_blocks;
     const f = (m) => fmt12(`${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
     return blocks.map(([a, b]) => `${f(a)} a ${f(b)}`).join(' y de ');
   }
@@ -222,9 +223,9 @@ export function createConversation({
     const w = await workerInfo(d.worker);
     let av;
     try {
-      av = await scheduler.availability(d.worker, d.date);
+      av = await agenda.availability(d.worker, d.date);
     } catch (err) {
-      if (err instanceof SchedulerError && DATE_ERRORS.has(err.code)) return dateErrorReply(s, err);
+      if (err instanceof AgendaError && DATE_ERRORS.has(err.code)) return dateErrorReply(s, err);
       throw err;
     }
 
@@ -233,7 +234,7 @@ export function createConversation({
       return [`${intro}Horarios disponibles con *${w.name}* para *${dateText(d.date)}* (la cita dura ${fmtDuration(w.duration_min)}):\n\n${slotsText(av.slots)}\n\n¿A qué hora quieres tu cita? Ej: *${fmt12(av.slots[0])}*`];
     }
 
-    const { next } = await scheduler.nextAvailable(d.worker, addDays(d.date, 1));
+    const { next } = await agenda.nextAvailable(d.worker, addDays(d.date, 1));
     const full = `😔 Para *${dateText(d.date)}* ${w.name} ya no tiene cupos.`;
     if (!next) {
       d.date = null;
@@ -255,7 +256,7 @@ export function createConversation({
     const d = s.data;
     let p;
     try {
-      p = await scheduler.check(payload(s, phone, time));
+      p = await agenda.check(payload(s, phone, time));
     } catch (err) {
       return bookingErrorReply(s, err, time);
     }
@@ -280,7 +281,7 @@ export function createConversation({
     const d = s.data;
     let a;
     try {
-      a = await scheduler.book({
+      a = await agenda.book({
         ...payload(s, phone, d.time),
         require_confirmation: Boolean(needsConfirmation(d.worker)),
       });
@@ -314,7 +315,7 @@ export function createConversation({
 
   async function bookingErrorReply(s, err, time) {
     const d = s.data;
-    if (!(err instanceof SchedulerError)) throw err;
+    if (!(err instanceof AgendaError)) throw err;
     if (DATE_ERRORS.has(err.code)) return dateErrorReply(s, err);
     if (err.code === 'too_many') {
       reset(s);
@@ -393,14 +394,14 @@ export function createConversation({
 
   async function listAppointments(s, phone) {
     reset(s);
-    const list = await scheduler.clientAppointments(phone);
+    const list = await agenda.clientAppointments(phone);
     if (!list.length) return ['No tienes citas próximas. Escribe *agendar* para separar una. 😊'];
     return [`📋 Tus próximas citas:\n\n${list.map((a) => `• ${apptLine(a)}`).join('\n')}`];
   }
 
   async function startCancel(s, phone) {
     reset(s);
-    const list = await scheduler.clientAppointments(phone);
+    const list = await agenda.clientAppointments(phone);
     if (!list.length) return ['No tienes citas próximas para cancelar.'];
     s.state = STATE.CANCEL;
     s.data.cancelIds = list.map((a) => a.id);
@@ -415,12 +416,12 @@ export function createConversation({
     }
     reset(s);
     try {
-      const a = await scheduler.cancel(id, phone);
+      const a = await agenda.cancel(id, phone);
       background(onCancelled, a);
       closeChat(phone);
       return [`❌ Cita cancelada: ${apptLine(a)}.\n\nEse horario quedó libre. Si quieres agendar otra, escribe *agendar*.\n\n${CLOSING}`];
     } catch (err) {
-      if (err instanceof SchedulerError && err.status === 404) return ['Esa cita ya no estaba activa.'];
+      if (err instanceof AgendaError && err.status === 404) return ['Esa cita ya no estaba activa.'];
       throw err;
     }
   }

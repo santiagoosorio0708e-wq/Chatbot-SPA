@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fmt12, fmtDate, fmtDuration, parseDate, parseTime } from '../src/parsers.js';
+import { fmt12, fmtDate, fmtDuration, parseDate, parseTime } from '../src/domain/calendar.js';
 
 const TODAY = '2026-12-03'; // jueves
 

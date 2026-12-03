@@ -6,14 +6,8 @@ de entorno, sin tocar el código.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
 
-
-@dataclass(frozen=True)
-class Worker:
-    id: str
-    name: str
-    duration_min: int  # cuánto tarda en atender a una clienta
+from .domain.models import BusinessRules, Worker
 
 
 def _env_int(name: str, default: int) -> int:
@@ -65,6 +59,15 @@ MAX_DAYS_AHEAD: int = _env_int("MAX_DAYS_AHEAD", 60)
 
 # Máximo de citas futuras activas por número de WhatsApp (evita abusos).
 MAX_ACTIVE_PER_CLIENT: int = _env_int("MAX_ACTIVE_PER_CLIENT", 3)
+
+# Aviso mínimo (minutos) para agendar el mismo día.
+MIN_NOTICE_MIN: int = _env_int("MIN_NOTICE_MINUTES", 30)
+
+RULES = BusinessRules(
+    work_blocks=WORK_BLOCKS, work_days=WORK_DAYS, buffer_min=BUFFER_MIN,
+    slot_step_min=SLOT_STEP_MIN, max_days_ahead=MAX_DAYS_AHEAD,
+    max_active_per_client=MAX_ACTIVE_PER_CLIENT, min_notice_min=MIN_NOTICE_MIN,
+)
 
 # Base de datos: Postgres en producción (DATABASE_URL), SQLite en local.
 DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./citas.db")

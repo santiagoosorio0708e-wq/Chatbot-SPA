@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { digits, extractText, typingDelay } from '../src/whatsapp.js';
+import { digits, extractText, typingDelay } from '../src/adapters/whatsapp/baileysClient.js';
 
 test('extrae el texto de los distintos tipos de mensaje', () => {
   assert.deepEqual(extractText({ conversation: ' hola ' }), { kind: 'text', text: 'hola', quotedId: null });
@@ -31,7 +31,7 @@ test('digits limpia JIDs y números', () => {
 });
 
 test('solo se atienden mensajes posteriores a la vinculación', async () => {
-  const { isFresh } = await import('../src/whatsapp.js');
+  const { isFresh } = await import('../src/adapters/whatsapp/baileysClient.js');
   const linked = 1_000_000;
   const MAX = 600;
   assert.equal(isFresh(linked - 1, linked, linked + 5, MAX), false); // llegó antes de vincular

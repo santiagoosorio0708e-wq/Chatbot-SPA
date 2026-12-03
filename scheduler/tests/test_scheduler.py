@@ -5,9 +5,12 @@ from zoneinfo import ZoneInfo
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config, engine as eng, service
-from app.db import make_engine
-from app.main import app
+from app import config
+from app.adapters.http.api import appointment_json, create_api
+from app.adapters.persistence.sqlalchemy_repository import SqlAlchemyAppointmentRepository, make_engine
+from app.application.booking import BookingService
+from app.domain import schedule as eng
+from app.domain.errors import BookingError
 
 BLOCKS = [(450, 720), (810, 1080)]  # 7:30-12:00, 13:30-18:00
 DAY = date(2026, 12, 4)  # viernes
@@ -18,21 +21,31 @@ def hm(s: str) -> int:
     return int(h) * 60 + int(m)
 
 
-@pytest.fixture
-def db(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        service, "now_local",
-        lambda: datetime(2026, 12, 3, 9, 0, tzinfo=ZoneInfo(config.TIMEZONE)),
-    )
-    return make_engine(f"sqlite:///{tmp_path / 'test.db'}")
+class FixedClock:
+    """Jueves 3 de diciembre de 2026, 9:00 am en Bogotá."""
+    def now(self):
+        return datetime(2026, 12, 3, 9, 0, tzinfo=ZoneInfo(config.TIMEZONE))
 
 
 @pytest.fixture
-def client(db):
-    app.state.db = db
-    with TestClient(app) as c:
+def booking(tmp_path):
+    repo = SqlAlchemyAppointmentRepository(make_engine(f"sqlite:///{tmp_path / 'test.db'}"))
+    return BookingService(repo, FixedClock(), config.WORKERS, config.RULES)
+
+
+@pytest.fixture
+def client(booking):
+    with TestClient(create_api(lambda: booking, config.TIMEZONE)) as c:
         yield c
-    app.state.db = None
+
+
+def book(svc, *args, **kw):
+    """Agenda y devuelve la cita en el mismo formato JSON que recibe el bot."""
+    return appointment_json(svc.book(*args, **kw), svc)
+
+
+def slots(svc, worker, day):
+    return [eng.fmt(s) for s in svc.availability(worker, day).starts]
 
 
 # ---------- motor puro ----------
@@ -76,17 +89,17 @@ def test_buffer_entre_citas():
 
 # ---------- servicio con base de datos ----------
 
-def test_agenda_y_rechaza_cruce(db):
-    a = service.book(db, "yuri", DAY, hm("14:00"), "573001", "Ana")
+def test_agenda_y_rechaza_cruce(booking):
+    a = book(booking, "yuri", DAY, hm("14:00"), "573001", "Ana")
     assert (a["start"], a["end"]) == ("14:00", "16:00")
-    with pytest.raises(service.BookingError) as err:
-        service.book(db, "yuri", DAY, hm("14:30"), "573002", "Bea")
+    with pytest.raises(BookingError) as err:
+        book(booking, "yuri", DAY, hm("14:30"), "573002", "Bea")
     assert err.value.extra["suggestion_after"] == "16:00"
     # Otra encargada sí puede a las 2:30
-    service.book(db, "ivon", DAY, hm("14:30"), "573002", "Bea")
+    book(booking, "ivon", DAY, hm("14:30"), "573002", "Bea")
 
 
-def test_concurrencia_solo_una_gana(db):
+def test_concurrencia_solo_una_gana(booking):
     """20 clientas piden a Yuri a la vez entre 2:00 y 2:30 pm: solo una entra."""
     results, errors = [], []
     barrier = threading.Barrier(20)
@@ -94,8 +107,8 @@ def test_concurrencia_solo_una_gana(db):
     def attempt(i):
         barrier.wait()
         try:
-            results.append(service.book(db, "yuri", DAY, hm("14:00") + (i % 2) * 30, f"57300{i:02d}", f"C{i}"))
-        except service.BookingError as e:
+            results.append(book(booking, "yuri", DAY, hm("14:00") + (i % 2) * 30, f"57300{i:02d}", f"C{i}"))
+        except BookingError as e:
             errors.append(e)
 
     threads = [threading.Thread(target=attempt, args=(i,)) for i in range(20)]
@@ -109,63 +122,62 @@ def test_concurrencia_solo_una_gana(db):
     assert all(e.code == "unavailable" for e in errors)
 
 
-def test_dia_no_laboral_y_pasado(db):
-    with pytest.raises(service.BookingError) as err:
-        service.book(db, "maria", date(2026, 12, 6), hm("08:00"), "1", "X")  # domingo
+def test_dia_no_laboral_y_pasado(booking):
+    with pytest.raises(BookingError) as err:
+        book(booking, "maria", date(2026, 12, 6), hm("08:00"), "1", "X")  # domingo
     assert err.value.code == "closed_day"
-    with pytest.raises(service.BookingError) as err:
-        service.book(db, "maria", date(2026, 12, 2), hm("08:00"), "1", "X")
+    with pytest.raises(BookingError) as err:
+        book(booking, "maria", date(2026, 12, 2), hm("08:00"), "1", "X")
     assert err.value.code == "past_date"
 
 
-def test_hoy_no_permite_horas_pasadas(db):
+def test_hoy_no_permite_horas_pasadas(booking):
     # "ahora" son las 9:00 del 3 de diciembre; con 30 min de aviso el primer turno es 9:30
-    slots = service.availability(db, "yuri", date(2026, 12, 3))["slots"]
-    assert slots[0] == "09:30"
+    assert slots(booking, "yuri", date(2026, 12, 3))[0] == "09:30"
 
 
-def test_limite_de_citas_por_cliente(db):
+def test_limite_de_citas_por_cliente(booking):
     for t in ("07:30", "09:30"):
-        service.book(db, "yuri", DAY, hm(t), "573009", "Ana")
-    service.book(db, "maria", DAY, hm("07:30"), "573009", "Ana")
-    with pytest.raises(service.BookingError) as err:
-        service.book(db, "ivon", DAY, hm("07:30"), "573009", "Ana")
+        book(booking, "yuri", DAY, hm(t), "573009", "Ana")
+    book(booking, "maria", DAY, hm("07:30"), "573009", "Ana")
+    with pytest.raises(BookingError) as err:
+        book(booking, "ivon", DAY, hm("07:30"), "573009", "Ana")
     assert err.value.code == "too_many"
 
 
-def test_cita_pendiente_bloquea_y_rechazo_libera(db):
-    a = service.book(db, "yuri", DAY, hm("14:00"), "573001", "Ana", require_confirmation=True)
+def test_cita_pendiente_bloquea_y_rechazo_libera(booking):
+    a = book(booking, "yuri", DAY, hm("14:00"), "573001", "Ana", require_confirmation=True)
     assert a["status"] == "pending"
     # Mientras Yuri no responde, nadie más puede tomar ese horario
-    with pytest.raises(service.BookingError):
-        service.book(db, "yuri", DAY, hm("14:30"), "573002", "Bea")
+    with pytest.raises(BookingError):
+        book(booking, "yuri", DAY, hm("14:30"), "573002", "Bea")
     # Otra encargada no puede responder por Yuri
-    with pytest.raises(service.BookingError) as err:
-        service.respond(db, a["id"], "ivon", True)
+    with pytest.raises(BookingError) as err:
+        booking.respond(a["id"], "ivon", True)
     assert err.value.code == "wrong_worker"
     # Yuri rechaza -> el horario se libera
-    assert service.respond(db, a["id"], "yuri", False)["status"] == "rejected"
-    assert "14:00" in service.availability(db, "yuri", DAY)["slots"]
+    assert booking.respond(a["id"], "yuri", False).status == "rejected"
+    assert "14:00" in slots(booking, "yuri", DAY)
     # Responder dos veces no cambia nada
-    with pytest.raises(service.BookingError) as err:
-        service.respond(db, a["id"], "yuri", True)
+    with pytest.raises(BookingError) as err:
+        booking.respond(a["id"], "yuri", True)
     assert err.value.code == "already_responded"
 
 
-def test_aceptar_confirma(db):
-    a = service.book(db, "maria", DAY, hm("08:00"), "573001", "Ana", require_confirmation=True)
-    assert service.respond(db, a["id"], "maria", True)["status"] == "booked"
-    assert service.client_appointments(db, "573001")[0]["status"] == "booked"
+def test_aceptar_confirma(booking):
+    a = book(booking, "maria", DAY, hm("08:00"), "573001", "Ana", require_confirmation=True)
+    assert booking.respond(a["id"], "maria", True).status == "booked"
+    assert booking.client_appointments("573001")[0].status == "booked"
 
 
-def test_verificar_sin_guardar_y_tipo_de_servicio(db):
-    prev = service.book(db, "yuri", DAY, hm("14:00"), "573001", "Ana", service="Acrílicas", dry_run=True)
-    assert prev["available"] and prev["end"] == "16:00" and prev["service"] == "Acrílicas"
-    assert service.day_agenda(db, DAY) == []  # no se guardó nada
-    a = service.book(db, "yuri", DAY, hm("14:00"), "573001", "Ana", service="Acrílicas")
+def test_verificar_sin_guardar_y_tipo_de_servicio(booking):
+    prev = book(booking, "yuri", DAY, hm("14:00"), "573001", "Ana", service="Acrílicas", dry_run=True)
+    assert prev["id"] is None and prev["end"] == "16:00" and prev["service"] == "Acrílicas"
+    assert booking.day_agenda(DAY) == []  # no se guardó nada
+    a = book(booking, "yuri", DAY, hm("14:00"), "573001", "Ana", service="Acrílicas")
     assert a["service"] == "Acrílicas"
-    with pytest.raises(service.BookingError) as e:
-        service.book(db, "yuri", DAY, hm("14:30"), "573002", "Bea", dry_run=True)
+    with pytest.raises(BookingError) as e:
+        book(booking, "yuri", DAY, hm("14:30"), "573002", "Bea", dry_run=True)
     assert e.value.code == "unavailable"
 
 
@@ -181,13 +193,13 @@ def test_migracion_agrega_columna_service(tmp_path):
     assert "service" in {c["name"] for c in sa.inspect(eng2).get_columns("appointments")}
 
 
-def test_pendientes_por_encargada(db):
-    a = service.book(db, "yuri", DAY, hm("08:00"), "573001", "Ana", require_confirmation=True)
-    service.book(db, "yuri", DAY, hm("14:00"), "573002", "Bea", require_confirmation=True)
-    service.book(db, "ivon", DAY, hm("08:00"), "573003", "Cata", require_confirmation=True)
-    assert [x["client_name"] for x in service.worker_pending(db, "Yuri")] == ["Ana", "Bea"]
-    service.respond(db, a["id"], "yuri", True)
-    assert [x["client_name"] for x in service.worker_pending(db, "yuri")] == ["Bea"]
+def test_pendientes_por_encargada(booking):
+    a = book(booking, "yuri", DAY, hm("08:00"), "573001", "Ana", require_confirmation=True)
+    book(booking, "yuri", DAY, hm("14:00"), "573002", "Bea", require_confirmation=True)
+    book(booking, "ivon", DAY, hm("08:00"), "573003", "Cata", require_confirmation=True)
+    assert [x.client_name for x in booking.worker_pending("Yuri")] == ["Ana", "Bea"]
+    booking.respond(a["id"], "yuri", True)
+    assert [x.client_name for x in booking.worker_pending("yuri")] == ["Bea"]
 
 
 # ---------- API HTTP ----------
@@ -215,3 +227,20 @@ def test_api_flujo_completo(client):
                                        "client_phone": "573004", "client_name": "Dani", "require_confirmation": True})
     pend = client.get("/appointments", params={"worker": "ivon", "status": "pending"}).json()
     assert [x["client_name"] for x in pend] == ["Dani"]
+
+
+def test_api_verificar_y_respuesta_repetida(client):
+    body = {"worker": "yuri", "date": DAY.isoformat(), "time": "14:00", "client_phone": "573001",
+            "client_name": "Ana", "service": "Gel"}
+    r = client.post("/appointments/check", json=body)
+    assert r.status_code == 200
+    assert r.json() == {"available": True, "worker": "yuri", "worker_name": "Yuri", "date": DAY.isoformat(),
+                        "start": "14:00", "end": "16:00", "client_name": "Ana", "service": "Gel"}
+    appt = client.post("/appointments", json={**body, "require_confirmation": True}).json()
+    assert appt["status"] == "pending"
+    assert client.post(f"/appointments/{appt['id']}/respond", json={"worker": "yuri", "accept": True}).json()["status"] == "booked"
+    r = client.post(f"/appointments/{appt['id']}/respond", json={"worker": "yuri", "accept": False})
+    assert r.status_code == 409
+    assert r.json()["error"] == "already_responded" and r.json()["appointment"]["status"] == "booked"
+    assert client.get("/config").json()["today"] == "2026-12-03"
+    assert client.get("/availability", params={"worker": "nadie", "date": DAY.isoformat()}).status_code == 404

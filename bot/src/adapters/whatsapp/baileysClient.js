@@ -23,7 +23,7 @@ import makeWASocket, {
   makeCacheableSignalKeyStore, proto,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
-import { loadAuthState } from './waSession.js';
+import { loadAuthState } from './postgresSession.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const rand = (min, max) => min + Math.floor(Math.random() * (max - min + 1));

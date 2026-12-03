@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createConversation } from '../src/conversation.js';
-import { SchedulerError } from '../src/schedulerClient.js';
+import { createConversation } from '../src/application/clientConversation.js';
+import { AgendaError } from '../src/application/ports.js';
 
 // Agenda falsa en memoria que imita las respuestas del servicio Python.
-function fakeScheduler() {
+function fakeAgenda() {
   const workers = [
     { id: 'yuri', name: 'Yuri', duration_min: 120 },
     { id: 'ivon', name: 'Ivon', duration_min: 180 },
@@ -21,7 +21,7 @@ function fakeScheduler() {
     const end = start + w.duration_min;
     const clash = booked.find((b) => b.worker === worker && b.date === date && start < b.e && b.s < end);
     if (clash) {
-      throw new SchedulerError(409, {
+      throw new AgendaError(409, {
         error: 'unavailable', reason: 'taken', suggestion_after: toHm(clash.e), suggestion_before: '10:00',
       });
     }
@@ -50,14 +50,14 @@ function fakeScheduler() {
 const now = () => new Date('2026-12-03T14:00:00Z'); // jueves 3 de diciembre, 9:00 am en Bogotá
 
 function setup() {
-  const scheduler = fakeScheduler();
-  const bot = createConversation({ scheduler, now, logger: { error() {} } });
+  const agenda = fakeAgenda();
+  const bot = createConversation({ agenda, now, logger: { error() {} } });
   const say = async (phone, text) => (await bot.handle(phone, text)).join('\n');
-  return { scheduler, bot, say };
+  return { agenda, bot, say };
 }
 
 test('flujo completo: nombre, servicio, encargada, día, hora y confirmación', async () => {
-  const { scheduler, say } = setup();
+  const { agenda, say } = setup();
   assert.match(await say('A', 'hola'), /Agendar una cita/);
   assert.match(await say('A', '1'), /nombre/);
   assert.match(await say('A', 'ana pérez'), /Qué te vas a hacer/);
@@ -69,15 +69,15 @@ test('flujo completo: nombre, servicio, encargada, día, hora y confirmación', 
   assert.match(confirm, /Servicio: \*Uñas acrílicas\*/);
   assert.match(confirm, /Día: \*mañana, viernes 4 de diciembre\*/);
   assert.match(confirm, /Hora: \*2:00 pm\* a 4:00 pm/);
-  assert.equal(scheduler.booked.length, 0); // todavía no se guarda
+  assert.equal(agenda.booked.length, 0); // todavía no se guarda
   const reply = await say('A', 'si');
   assert.match(reply, /Listo, Ana Pérez/);
-  assert.equal(scheduler.booked.length, 1);
-  assert.equal(scheduler.booked[0].service, 'Uñas acrílicas');
+  assert.equal(agenda.booked.length, 1);
+  assert.equal(agenda.booked[0].service, 'Uñas acrílicas');
 });
 
 test('"hoy a las 2 pm" se entiende como jueves 3 de diciembre a las 2 pm', async () => {
-  const { scheduler, say } = setup();
+  const { agenda, say } = setup();
   // Todo viene en un mensaje: lo primero que responde es la confirmación con la fecha completa.
   const first = await say('H', 'Soy Helena, quiero semipermanente con yuri hoy a las 2 pm');
   assert.match(first, /Nombre: \*Helena\*/);
@@ -85,20 +85,20 @@ test('"hoy a las 2 pm" se entiende como jueves 3 de diciembre a las 2 pm', async
   assert.match(first, /Día: \*hoy, jueves 3 de diciembre\*/);
   assert.match(first, /Hora: \*2:00 pm\*/);
   assert.match(await say('H', 'si'), /Día: \*hoy, jueves 3 de diciembre\*/);
-  assert.equal(scheduler.booked[0].date, '2026-12-03');
+  assert.equal(agenda.booked[0].date, '2026-12-03');
 });
 
 test('se puede cambiar el día desde la confirmación', async () => {
-  const { scheduler, say } = setup();
+  const { agenda, say } = setup();
   await say('M', 'Soy Mila, quiero pedicure con maria mañana a las 8 am');
   assert.match(await say('M', '2'), /Para qué día/);
   assert.match(await say('M', 'el viernes a las 3 pm'), /Día: \*mañana, viernes 4 de diciembre\*.*Hora: \*3:00 pm\*/s);
   assert.match(await say('M', '1'), /Listo, Mila/);
-  assert.equal(scheduler.booked[0].start, '15:00');
+  assert.equal(agenda.booked[0].start, '15:00');
 });
 
 test('caso Yuri: X a las 2 pm, Y pide 2:30 pm y se le ofrece 4:00 pm', async () => {
-  const { scheduler, say } = setup();
+  const { agenda, say } = setup();
   await say('X', 'hola');
   await say('X', '1');
   await say('X', 'Xiomara');
@@ -119,26 +119,26 @@ test('caso Yuri: X a las 2 pm, Y pide 2:30 pm y se le ofrece 4:00 pm', async () 
 
   assert.match(await say('Y', '1'), /Hora: \*4:00 pm\*/);
   assert.match(await say('Y', '1'), /Listo, Yolanda/);
-  assert.deepEqual(scheduler.booked.map((b) => b.start), ['14:00', '16:00']);
+  assert.deepEqual(agenda.booked.map((b) => b.start), ['14:00', '16:00']);
 });
 
 test('si otra clienta toma el horario mientras confirma, se ofrecen alternativas', async () => {
-  const { scheduler, say } = setup();
+  const { agenda, say } = setup();
   await say('P1', 'Soy Pía, quiero acrílicas con yuri mañana a las 2 pm');
   await say('P2', 'Soy Lina, quiero gel con yuri mañana a las 2 pm');
   assert.match(await say('P1', 'si'), /Listo, Pía/);
   assert.match(await say('P2', 'si'), /ya está ocupada/);
-  assert.equal(scheduler.booked.length, 1);
+  assert.equal(agenda.booked.length, 1);
 });
 
 test('ver y cancelar citas', async () => {
-  const { scheduler, say } = setup();
+  const { agenda, say } = setup();
   await say('D', 'Soy Dana, quiero acrílicas con ivon el viernes a las 8 am');
   await say('D', '1');
   assert.match(await say('D', 'mis citas'), /Uñas acrílicas con \*Ivon\*/);
   assert.match(await say('D', 'cancelar'), /Cuál cita/);
   assert.match(await say('D', '1'), /Cita cancelada/);
-  assert.equal(scheduler.booked.length, 0);
+  assert.equal(agenda.booked.length, 0);
 });
 
 test('menu reinicia la conversación', async () => {
@@ -168,7 +168,7 @@ test('comentarios que no tienen que ver con citas se ignoran', async () => {
 });
 
 test('en medio del agendamiento: saludo o comentario no rompe el flujo y solo se recuerda una vez', async () => {
-  const { scheduler, say } = setup();
+  const { agenda, say } = setup();
   await say('F', 'hola');
   await say('F', '1');
   await say('F', 'Fernanda');
@@ -180,7 +180,7 @@ test('en medio del agendamiento: saludo o comentario no rompe el flujo y solo se
   assert.equal(await say('F', 'jaja'), '');
   assert.match(await say('F', 'mañana a las 2 pm'), /confirma tu cita/);
   assert.match(await say('F', 'ok'), /Listo, Fernanda/);
-  assert.equal(scheduler.booked.length, 1);
+  assert.equal(agenda.booked.length, 1);
 });
 
 test('una pregunta no se toma como nombre ni como servicio', async () => {
@@ -217,8 +217,8 @@ test('cancelar también cierra el chat', async () => {
 
 test('pasadas 5 horas el chat se reabre y el bot vuelve a atender', async () => {
   let t = new Date('2026-12-03T14:00:00Z').getTime();
-  const scheduler = fakeScheduler();
-  const bot = createConversation({ scheduler, now: () => new Date(t), logger: { error() {} } });
+  const agenda = fakeAgenda();
+  const bot = createConversation({ agenda, now: () => new Date(t), logger: { error() {} } });
   const say = async (text) => (await bot.handle('R', text)).join('\n');
   await say('Soy Rosa, quiero acrílicas con yuri mañana a las 2 pm');
   assert.match(await say('si'), /cerramos este chat/);

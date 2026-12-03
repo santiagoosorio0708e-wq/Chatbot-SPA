@@ -1,8 +1,10 @@
+// Adaptador HTTP (Express): panel /admin, vinculación de WhatsApp, /health y simulador.
+// No contiene lógica del negocio: solo traduce peticiones web a los casos de uso.
 import crypto from 'node:crypto';
 import express from 'express';
 import QRCode from 'qrcode';
+import { todayIn } from '../../domain/calendar.js';
 import { renderAdminPage, renderWhatsAppPage } from './adminPage.js';
-import { todayIn } from './parsers.js';
 
 function safeEqual(a, b) {
   const x = Buffer.from(String(a || ''));
@@ -10,40 +12,16 @@ function safeEqual(a, b) {
   return x.length > 0 && x.length === y.length && crypto.timingSafeEqual(x, y);
 }
 
-export function createApp({ conversation, whatsapp, scheduler, desk, config, logger = console }) {
+/**
+ * @param {object} deps
+ * @param {ReturnType<import('../../application/messageRouter.js').createMessageRouter>} deps.router
+ * @param {import('../../application/ports.js').AgendaPort} deps.agenda
+ * @param {object} deps.whatsapp  adaptador de WhatsApp (estado, vinculación, cierre de sesión)
+ */
+export function createApp({ router, agenda, whatsapp, config, logger = console }) {
   const app = express();
   app.use(express.json());
   app.use(express.urlencoded({ extended: false }));
-
-  // Mensajes de una misma persona se procesan en orden, uno tras otro.
-  const queues = new Map();
-  function enqueue(key, task) {
-    const prev = queues.get(key) || Promise.resolve();
-    const next = prev.then(task).catch((err) => { logger.error('[cola]', err); return []; });
-    queues.set(key, next);
-    next.finally(() => { if (queues.get(key) === next) queues.delete(key); });
-    return next;
-  }
-
-  /** Decide quién atiende el mensaje: una encargada o una clienta. */
-  async function route({ from, text, quotedId, profileName, media = null }) {
-    const workerId = desk.workerFor(from);
-    if (workerId) return text ? desk.handleText(workerId, text, quotedId) : []; // encargadas: solo texto de citas
-    // Audios de clientas: se les pide escribir. Stickers, fotos, videos, etc.: se ignoran.
-    if (!text) return media === 'audio' ? conversation.handleAudio(from) : [];
-    return conversation.handle(from, text, profileName);
-  }
-
-  /** Mensaje entrante de WhatsApp (lo llama la conexión de whatsapp.js). */
-  async function handleIncoming(msg) {
-    await enqueue(msg.from, async () => {
-      const replies = await route(msg);
-      for (const r of replies) {
-        if (msg.stillAutomatic && !msg.stillAutomatic()) return; // la dueña tomó el chat
-        await whatsapp.sendText(msg.from, r);
-      }
-    });
-  }
 
   const requireToken = (req, res, next) => {
     const token = req.query.token || req.body?.token;
@@ -59,7 +37,7 @@ export function createApp({ conversation, whatsapp, scheduler, desk, config, log
   // para que Render no reinicie el servicio en bucle mientras se escanea el QR.
   app.get('/health', async (_req, res) => {
     try {
-      await scheduler.getConfig();
+      await agenda.getConfig();
       res.json({ ok: true, whatsapp: whatsapp.status().status });
     } catch {
       res.status(503).json({ ok: false, scheduler: 'down' });
@@ -72,9 +50,9 @@ export function createApp({ conversation, whatsapp, scheduler, desk, config, log
       return res.sendStatus(404);
     }
     const { from = 'simulador', text = '', quotedId = null, media = null } = req.body || {};
-    const replies = await enqueue(String(from), () => route({
+    const replies = await router.simulate({
       from: String(from), text: media ? null : String(text), quotedId, media,
-    }));
+    });
     res.json({ replies });
   });
 
@@ -83,7 +61,7 @@ export function createApp({ conversation, whatsapp, scheduler, desk, config, log
     const today = todayIn(config.timezone);
     const fecha = /^\d{4}-\d{2}-\d{2}$/.test(req.query.fecha || '') ? req.query.fecha : today;
     try {
-      const [cfg, list] = await Promise.all([scheduler.getConfig(), scheduler.dayAgenda(fecha)]);
+      const [cfg, list] = await Promise.all([agenda.getConfig(), agenda.dayAgenda(fecha)]);
       const [h, m] = new Intl.DateTimeFormat('en-GB', {
         timeZone: config.timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
       }).format(new Date()).split(':').map(Number);
@@ -122,6 +100,5 @@ export function createApp({ conversation, whatsapp, scheduler, desk, config, log
     res.redirect(303, `/admin/whatsapp?token=${encodeURIComponent(req.token)}`);
   });
 
-  app.handleIncoming = handleIncoming;
   return app;
 }

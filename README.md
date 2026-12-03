@@ -244,25 +244,59 @@ de Render alcanzan para tenerlo encendido todo el mes. Como respaldo, puedes cre
 
 Ver también [.env.example](.env.example).
 
-## Estructura
+## Estructura (arquitectura hexagonal)
+
+El código está organizado en capas, de adentro hacia afuera. Cada capa solo
+conoce a las de adentro, así que para entender el negocio basta leer
+`domain/` y `application/`, sin pensar en WhatsApp, HTTP ni bases de datos.
+
+| Capa | Qué contiene | Ejemplo |
+|---|---|---|
+| **domain** | Reglas puras: sin red, sin base de datos | "mañana a las 2 pm" → 2026-12-04 14:00 |
+| **application** | Casos de uso y **puertos** (lo que necesitan del exterior) | agendar, confirmar con la encargada |
+| **adapters** | Implementaciones concretas de los puertos | Baileys, Express, FastAPI, Postgres |
+| **index.js / main.py** | Arranque: conecta adaptadores con casos de uso | |
 
 ```
-bot/                      Node.js
-  src/index.js            arranque
-  src/server.js           enrutamiento de mensajes, panel /admin, vinculación, simulador
-  src/adminPage.js        diseño del panel y de la página de vinculación
-  src/conversation.js     flujo de la conversación
-  src/parsers.js          fechas y horas en español
-  src/whatsapp.js         conexión con WhatsApp (Baileys) y protecciones anti-bloqueo
-  src/waSession.js        sesión de WhatsApp en Postgres y candado de una sola conexión
-  src/workers.js          avisos a las encargadas y sus respuestas SI / NO
-  scripts/fix-baileys.js  parche de entrega de mensajes de Baileys
-  src/schedulerClient.js  cliente del motor de agenda
-scheduler/                Python
-  app/config.py           encargadas, duraciones, horario
-  app/engine.py           cálculo de horas libres y sugerencias
-  app/service.py          agendamiento atómico, cancelación
-  app/main.py             API FastAPI
-Dockerfile, start.sh      contenedor único Node + Python
-render.yaml               blueprint de Render (plan free)
+bot/                                   Node.js — el bot de WhatsApp
+  src/domain/
+    calendar.js                        fechas y horas en español ("hoy", "viernes", "2 y media")
+    clientRequest.js                   servicio pedido ("acrílicas") y nombre ("soy Laura")
+    workerAnswer.js                    respuestas de las encargadas ("SI 12", "no")
+    text.js                            normalizar texto (tildes, mayúsculas)
+  src/application/
+    ports.js                           puertos AgendaPort y MessagingPort, AgendaError
+    clientConversation.js              conversación con la clienta (nombre → servicio → … → confirmar)
+    workerDesk.js                      avisos a las encargadas y sus respuestas SI / NO
+    messageRouter.js                   decide quién atiende cada mensaje, en orden por persona
+  src/adapters/
+    agenda/httpAgendaClient.js         AgendaPort → API del motor de agenda (Python)
+    whatsapp/baileysClient.js          MessagingPort → WhatsApp (Baileys) + protecciones anti-bloqueo
+    whatsapp/postgresSession.js        sesión de WhatsApp en Postgres y candado de una sola conexión
+    http/server.js, http/adminPage.js  panel /admin, vinculación, /health, simulador
+  src/config.js                        variables de entorno
+  src/index.js                         arranque (conecta todo)
+  scripts/fix-baileys.js               parche de entrega de mensajes de Baileys
+
+scheduler/                             Python — el motor de agenda
+  app/domain/
+    models.py                          Worker, Appointment, BusinessRules, estados
+    schedule.py                        cálculo de horas libres y sugerencias
+    errors.py                          BookingError (códigos como "unavailable")
+  app/application/
+    ports.py                           puertos AppointmentRepository y Clock
+    booking.py                         BookingService: disponibilidad, agendar sin cruces, responder, cancelar
+  app/adapters/
+    persistence/sqlalchemy_repository.py  Postgres/SQLite + candados por encargada
+    http/api.py                        API FastAPI (solo traduce HTTP ↔ casos de uso)
+    clock.py                           hora real del negocio
+  app/config.py                        encargadas, duraciones, horario (variables de entorno)
+  app/main.py                          arranque (conecta todo)
+
+Dockerfile, start.sh                   contenedor único Node + Python
+render.yaml                            blueprint de Render (plan free)
 ```
+
+**Ejemplo:** para cambiar WhatsApp por otro canal solo se escribe un adaptador
+nuevo que cumpla `MessagingPort`; la conversación no cambia. Para pasar a otra
+base de datos basta otro `AppointmentRepository`.

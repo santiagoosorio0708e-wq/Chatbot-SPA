@@ -3,12 +3,12 @@
 //      npm run chat -- 573111  (otro número, para simular a otra clienta)
 import readline from 'node:readline/promises';
 import { config } from '../src/config.js';
-import { createConversation } from '../src/conversation.js';
-import { createSchedulerClient } from '../src/schedulerClient.js';
+import { createHttpAgendaClient } from '../src/adapters/agenda/httpAgendaClient.js';
+import { createConversation } from '../src/application/clientConversation.js';
 
 const phone = process.argv[2] || '573000000000';
 const conversation = createConversation({
-  scheduler: createSchedulerClient(config.schedulerUrl),
+  agenda: createHttpAgendaClient(config.schedulerUrl),
   timezone: config.timezone,
   businessName: config.businessName,
 });

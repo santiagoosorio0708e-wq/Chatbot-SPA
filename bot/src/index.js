@@ -1,33 +1,44 @@
+// Punto de arranque: conecta los adaptadores con los casos de uso.
+//
+//   domain/       reglas puras (fechas, horas, servicios, respuestas SI/NO)
+//   application/  casos de uso (conversación con clientas, encargadas, enrutador) y puertos
+//   adapters/     agenda por HTTP, WhatsApp (Baileys + sesión en Postgres), web (Express)
+//
+// Este es el único archivo que sabe qué piezas concretas se usan.
+import { createHttpAgendaClient } from './adapters/agenda/httpAgendaClient.js';
+import { createApp } from './adapters/http/server.js';
+import { createWhatsApp } from './adapters/whatsapp/baileysClient.js';
+import { acquireSingleInstanceLock, createPool } from './adapters/whatsapp/postgresSession.js';
+import { createConversation } from './application/clientConversation.js';
+import { createMessageRouter } from './application/messageRouter.js';
+import { createWorkerDesk } from './application/workerDesk.js';
 import { config } from './config.js';
-import { createConversation } from './conversation.js';
-import { createSchedulerClient } from './schedulerClient.js';
-import { createApp } from './server.js';
-import { createWhatsApp } from './whatsapp.js';
-import { acquireSingleInstanceLock, createPool } from './waSession.js';
-import { createWorkerDesk } from './workers.js';
 
-const scheduler = createSchedulerClient(config.schedulerUrl);
+// ---------- adaptadores de salida ----------
+const agenda = createHttpAgendaClient(config.schedulerUrl);
 const pool = createPool(config.databaseUrl);
 
-let app;
+let router;
 const whatsapp = createWhatsApp({
   pool,
   authDir: config.waAuthDir,
   dryRun: !config.whatsappEnabled,
   isUnlimited: (to) => Boolean(desk.workerFor(to)),
-  onMessage: (msg) => app.handleIncoming(msg),
+  onMessage: (msg) => router.handleIncoming(msg),
   // Aprender el identificador interno (@lid) de cada encargada para reconocerla siempre.
   onOpen: async () => { for (const p of desk.phones()) await whatsapp.learnLid(p); },
 });
+
+// ---------- casos de uso ----------
 const desk = createWorkerDesk({
-  scheduler,
-  whatsapp,
+  agenda,
+  messaging: whatsapp,
   workerPhones: config.workerPhones,
   businessName: config.businessName,
   timezone: config.timezone,
 });
 const conversation = createConversation({
-  scheduler,
+  agenda,
   timezone: config.timezone,
   businessName: config.businessName,
   sessionTtlMin: config.sessionTtlMin,
@@ -35,8 +46,10 @@ const conversation = createConversation({
   onBooked: desk.notifyNewAppointment,
   onCancelled: desk.notifyCancellation,
 });
+router = createMessageRouter({ conversation, desk, messaging: whatsapp });
 
-app = createApp({ conversation, whatsapp, scheduler, desk, config });
+// ---------- adaptador de entrada web ----------
+const app = createApp({ router, agenda, whatsapp, config });
 
 let lock = null;
 const server = app.listen(config.port, async () => {
@@ -82,7 +95,7 @@ async function shutdown(signal) {
   server.close(() => process.exit(0));
 }
 process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
 // Un error inesperado en un mensaje nunca debe tumbar el bot: se registra y se sigue atendiendo.
 process.on('unhandledRejection', (err) => console.error('[error no controlado]', err));
 process.on('uncaughtException', (err) => console.error('[excepción no controlada]', err));
-process.on('SIGINT', () => shutdown('SIGINT'));

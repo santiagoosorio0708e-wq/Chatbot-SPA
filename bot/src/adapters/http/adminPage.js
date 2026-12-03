@@ -1,5 +1,5 @@
 // Panel de agenda (/admin): página HTML generada en el servidor, sin dependencias.
-import { addDays, fmt12, fmtDate } from './parsers.js';
+import { addDays, fmt12, fmtDate } from '../../domain/calendar.js';
 
 const PX_PER_MIN = 1.5;
 

@@ -1,17 +1,10 @@
-// Cliente HTTP del servicio de agenda en Python.
-
-export class SchedulerError extends Error {
-  constructor(status, body) {
-    super(body?.message || `Error ${status} del servicio de agenda`);
-    this.status = status;
-    this.body = body || {};
-    this.code = this.body.error;
-  }
-}
+// Adaptador de agenda: cumple el puerto AgendaPort llamando por HTTP al
+// servicio de agenda en Python (mismo contenedor, 127.0.0.1:8000).
+import { AgendaError } from '../../application/ports.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export function createSchedulerClient(baseUrl) {
+export function createHttpAgendaClient(baseUrl) {
   async function request(method, path, { query, body } = {}) {
     const url = new URL(path, baseUrl);
     for (const [k, v] of Object.entries(query || {})) {
@@ -27,10 +20,10 @@ export function createSchedulerClient(baseUrl) {
           body: body ? JSON.stringify(body) : undefined,
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new SchedulerError(res.status, data);
+        if (!res.ok) throw new AgendaError(res.status, data);
         return data;
       } catch (err) {
-        if (err instanceof SchedulerError) throw err;
+        if (err instanceof AgendaError) throw err;
         lastErr = err;
         await sleep(1000);
       }

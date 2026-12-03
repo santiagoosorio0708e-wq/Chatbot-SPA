@@ -3,31 +3,13 @@
 // a la clienta lo que decidieron. Cualquier otra cosa que escriban (saludos,
 // conversación, fotos…) se ignora: el bot solo reacciona a respuestas de citas
 // y al pedido explícito de su agenda ("agenda", "agenda mañana", "mis citas").
-import { fmt12, fmtDate, normalize, parseDate, todayIn } from './parsers.js';
-import { SchedulerError } from './schedulerClient.js';
-
-export const digits = (phone) => String(phone || '').replace(/\D/g, '');
-
-const YES = /^(si|1|acepto|aceptar|aceptada|aceptado|confirmo|confirmar|confirmada|ok|okay|dale|listo|claro)$/;
-const NO = /^(no|2|rechazo|rechazar|rechazada|rechazado|no puedo)$/;
-// Pedido explícito de agenda: el mensaje empieza por "agenda" o "mis citas" / "citas".
-const AGENDA = /^(mi |ver (mi |mis )?)?(agenda|citas|mis citas)\b/;
-
-/** "si", "SI 12", "no #12", "Sí!" -> { accept, id } ; cualquier otra cosa -> null */
-export function parseWorkerAnswer(text) {
-  const t = normalize(text).replace(/[.!¡¿?,👍✅❌]/gu, ' ').replace(/\s+/g, ' ').trim();
-  if (t === '1' || t === '2') return { accept: t === '1', id: null };
-  const m = t.match(/^(.*?)(?:\s*(?:cita\s*)?#?\s*(\d+))?$/);
-  const word = m?.[1]?.trim();
-  if (!word) return null;
-  const id = m[2] ? Number(m[2]) : null;
-  if (YES.test(word)) return { accept: true, id };
-  if (NO.test(word)) return { accept: false, id };
-  return null;
-}
+import { fmt12, fmtDate, parseDate, todayIn } from '../domain/calendar.js';
+import { normalize } from '../domain/text.js';
+import { AGENDA_REQUEST, digits, parseWorkerAnswer } from '../domain/workerAnswer.js';
+import { AgendaError } from './ports.js';
 
 export function createWorkerDesk({
-  scheduler, whatsapp, workerPhones = {}, businessName = 'Spa Diosa',
+  agenda, messaging, workerPhones = {}, businessName = 'Spa Diosa',
   timezone = 'America/Bogota', now = () => new Date(), logger = console,
 }) {
   const phones = Object.fromEntries(
@@ -41,9 +23,9 @@ export function createWorkerDesk({
   async function respond(workerId, id, accept) {
     let a;
     try {
-      a = await scheduler.respond(id, workerId, accept);
+      a = await agenda.respond(id, workerId, accept);
     } catch (err) {
-      if (!(err instanceof SchedulerError)) throw err;
+      if (!(err instanceof AgendaError)) throw err;
       if (err.code === 'already_responded') {
         const st = err.body.appointment?.status;
         if (st === 'cancelled') return [`ℹ️ La cita #${id} ya la había cancelado la clienta.`];
@@ -55,7 +37,7 @@ export function createWorkerDesk({
     }
 
     if (a.status === 'booked') {
-      await whatsapp.sendText(a.client_phone, [
+      await messaging.sendText(a.client_phone, [
         `✅ ¡Buenas noticias, ${a.client_name}! *${a.worker_name}* confirmó tu cita:`,
         '',
         ...(a.service ? [`💅 *${a.service}*`] : []),
@@ -67,7 +49,7 @@ export function createWorkerDesk({
       return [`✅ Cita #${a.id} aceptada. Ya le confirmamos a ${a.client_name}.`];
     }
 
-    await whatsapp.sendText(a.client_phone, [
+    await messaging.sendText(a.client_phone, [
       `😔 Lo sentimos, ${a.client_name}. *${a.worker_name}* no tiene disponibilidad el ${fmtDate(a.date)} a las ${fmt12(a.start)} porque tiene un asunto pendiente.`,
       '',
       'Escribe *agendar* para elegir otro horario o a otra de nuestras encargadas.',
@@ -79,12 +61,12 @@ export function createWorkerDesk({
    * Agenda de la encargada, solo si la pide explícitamente: "agenda", "mis citas",
    * "agenda mañana", "citas 15/12". Cualquier otra conversación se ignora.
    */
-  async function agenda(workerId, text) {
+  async function showAgenda(workerId, text) {
     const t = normalize(text);
-    if (!AGENDA.test(t)) return [];
+    if (!AGENDA_REQUEST.test(t)) return [];
     const today = todayIn(timezone, now());
     const date = parseDate(text, today) || today;
-    const list = (await scheduler.dayAgenda(date)).filter((a) => a.worker === workerId);
+    const list = (await agenda.dayAgenda(date)).filter((a) => a.worker === workerId);
     if (!list.length) return [`📅 No tienes citas el ${fmtDate(date)}.`];
     const lines = list.map((a) => `• *${when(a)}* — ${a.client_name}${a.status === 'pending' ? ' ⏳ (sin responder)' : ''} #${a.id}`);
     return [`📅 Tus citas del ${fmtDate(date)}:\n\n${lines.join('\n')}`];
@@ -98,7 +80,7 @@ export function createWorkerDesk({
     async notifyNewAppointment(a) {
       const to = phones[a.worker];
       if (!to) return;
-      const r = await whatsapp.sendText(to, [
+      const r = await messaging.sendText(to, [
         `🔔 *Nueva cita en ${businessName}*`,
         '',
         `Hola ${a.worker_name}, te agendaron una cita:`,
@@ -123,11 +105,11 @@ export function createWorkerDesk({
     /** Mensaje de una encargada: respuesta SI/NO a una cita, o consulta de su agenda. */
     async handleText(workerId, text, quotedId = null) {
       const answer = parseWorkerAnswer(text);
-      if (!answer) return agenda(workerId, text);
+      if (!answer) return showAgenda(workerId, text);
 
       let id = answer.id || noticeToAppt.get(quotedId) || null;
       if (!id) {
-        const pending = await scheduler.workerPending(workerId);
+        const pending = await agenda.workerPending(workerId);
         // "si", "ok", "listo"… sin ninguna cita pendiente es charla normal: se ignora.
         if (!pending.length) return [];
         if (pending.length > 1) {
@@ -148,7 +130,7 @@ export function createWorkerDesk({
     async notifyCancellation(a) {
       const to = phones[a.worker];
       if (!to) return;
-      await whatsapp.sendText(to, `🚫 ${a.client_name} canceló su cita del ${fmtDate(a.date)} a las ${fmt12(a.start)} (#${a.id}). Ese horario quedó libre.`);
+      await messaging.sendText(to, `🚫 ${a.client_name} canceló su cita del ${fmtDate(a.date)} a las ${fmt12(a.start)} (#${a.id}). Ese horario quedó libre.`);
     },
   };
 }

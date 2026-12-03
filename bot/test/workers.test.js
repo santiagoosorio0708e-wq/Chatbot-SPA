@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createConversation } from '../src/conversation.js';
-import { SchedulerError } from '../src/schedulerClient.js';
-import { createWorkerDesk, parseWorkerAnswer } from '../src/workers.js';
+import { createConversation } from '../src/application/clientConversation.js';
+import { AgendaError } from '../src/application/ports.js';
+import { createWorkerDesk } from '../src/application/workerDesk.js';
+import { parseWorkerAnswer } from '../src/domain/workerAnswer.js';
 
 const YURI = '573001112233';
 const CLIENT = '573009998877';
@@ -11,7 +12,7 @@ const now = () => new Date('2026-12-03T14:00:00Z');
 function fakes() {
   const appts = new Map();
   let nextId = 1;
-  const scheduler = {
+  const agenda = {
     getConfig: async () => ({ workers: [{ id: 'yuri', name: 'Yuri', duration_min: 120 }], work_blocks: [[450, 720], [810, 1080]] }),
     availability: async (worker, date) => ({ worker, date, slots: ['14:00'] }),
     nextAvailable: async () => ({ next: null }),
@@ -24,8 +25,8 @@ function fakes() {
     },
     async respond(id, worker, accept) {
       const a = appts.get(id);
-      if (a.worker !== worker) throw new SchedulerError(403, { error: 'wrong_worker' });
-      if (a.status !== 'pending') throw new SchedulerError(409, { error: 'already_responded', appointment: a });
+      if (a.worker !== worker) throw new AgendaError(403, { error: 'wrong_worker' });
+      if (a.status !== 'pending') throw new AgendaError(409, { error: 'already_responded', appointment: a });
       a.status = accept ? 'booked' : 'rejected';
       return { ...a };
     },
@@ -34,10 +35,10 @@ function fakes() {
     clientAppointments: async () => [],
   };
   const sent = [];
-  const whatsapp = {
+  const messaging = {
     sendText: async (to, body) => { sent.push({ to, body }); return { ok: true, id: `wamid-${sent.length}` }; },
   };
-  return { scheduler, whatsapp, sent, appts };
+  return { agenda, messaging, sent, appts };
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 10));
@@ -54,7 +55,7 @@ test('flujo completo: clienta agenda, Yuri acepta, la clienta recibe confirmaci�
   const f = fakes();
   const desk = createWorkerDesk({ ...f, workerPhones: { yuri: YURI }, now });
   const bot = createConversation({
-    scheduler: f.scheduler, now, logger: { error() {} },
+    agenda: f.agenda, now, logger: { error() {} },
     needsConfirmation: desk.hasPhone, onBooked: desk.notifyNewAppointment,
   });
   await bot.handle(CLIENT, 'cita con yuri el viernes a las 2 pm');
@@ -83,7 +84,7 @@ test('flujo completo: clienta agenda, Yuri acepta, la clienta recibe confirmaci�
 test('si Yuri rechaza, la clienta recibe que no hay disponibilidad por un asunto pendiente', async () => {
   const f = fakes();
   const desk = createWorkerDesk({ ...f, workerPhones: { yuri: YURI }, now });
-  await f.scheduler.book({ worker: 'yuri', date: '2026-12-04', time: '14:00', client_phone: CLIENT, client_name: 'Ana', require_confirmation: true });
+  await f.agenda.book({ worker: 'yuri', date: '2026-12-04', time: '14:00', client_phone: CLIENT, client_name: 'Ana', require_confirmation: true });
   const reply = await desk.handleText('yuri', 'NO');
   assert.match(reply[0], /rechazada/);
   const toClient = f.sent.find((m) => m.to === CLIENT);
@@ -94,8 +95,8 @@ test('si Yuri rechaza, la clienta recibe que no hay disponibilidad por un asunto
 test('con varias citas sin responder pide el código, o usa el aviso citado', async () => {
   const f = fakes();
   const desk = createWorkerDesk({ ...f, workerPhones: { yuri: YURI }, now });
-  const a1 = await f.scheduler.book({ worker: 'yuri', date: '2026-12-04', time: '08:00', client_phone: CLIENT, client_name: 'Ana', require_confirmation: true });
-  const a2 = await f.scheduler.book({ worker: 'yuri', date: '2026-12-04', time: '14:00', client_phone: '573005555555', client_name: 'Bea', require_confirmation: true });
+  const a1 = await f.agenda.book({ worker: 'yuri', date: '2026-12-04', time: '08:00', client_phone: CLIENT, client_name: 'Ana', require_confirmation: true });
+  const a2 = await f.agenda.book({ worker: 'yuri', date: '2026-12-04', time: '14:00', client_phone: '573005555555', client_name: 'Bea', require_confirmation: true });
   await desk.notifyNewAppointment(a1);
   await desk.notifyNewAppointment(a2);
 
@@ -114,7 +115,7 @@ test('con varias citas sin responder pide el código, o usa el aviso citado', as
 test('una encargada no puede responder la cita de otra', async () => {
   const f = fakes();
   const desk = createWorkerDesk({ ...f, workerPhones: { yuri: YURI, ivon: '573002223344' }, now });
-  await f.scheduler.book({ worker: 'yuri', date: '2026-12-04', time: '14:00', client_phone: CLIENT, client_name: 'Ana', require_confirmation: true });
+  await f.agenda.book({ worker: 'yuri', date: '2026-12-04', time: '14:00', client_phone: CLIENT, client_name: 'Ana', require_confirmation: true });
   assert.match((await desk.handleText('ivon', 'si 1'))[0], /no está a tu nombre/);
   assert.equal(f.appts.get(1).status, 'pending');
 });
@@ -135,7 +136,7 @@ test('interpreta las respuestas de las encargadas', () => {
 test('sin número configurado la cita se confirma sola', async () => {
   const f = fakes();
   const desk = createWorkerDesk({ ...f, workerPhones: {}, now });
-  const bot = createConversation({ scheduler: f.scheduler, now, logger: { error() {} }, needsConfirmation: desk.hasPhone });
+  const bot = createConversation({ agenda: f.agenda, now, logger: { error() {} }, needsConfirmation: desk.hasPhone });
   await bot.handle(CLIENT, 'cita con yuri el viernes a las 2 pm');
   await bot.handle(CLIENT, 'Ana');
   await bot.handle(CLIENT, 'pedicure');
@@ -145,7 +146,7 @@ test('sin número configurado la cita se confirma sola', async () => {
 test('la encargada ve su agenda solo si la pide explícitamente', async () => {
   const f = fakes();
   const desk = createWorkerDesk({ ...f, workerPhones: { yuri: YURI }, now });
-  await f.scheduler.book({ worker: 'yuri', date: '2026-12-03', time: '14:00', client_phone: CLIENT, client_name: 'Ana', require_confirmation: true });
+  await f.agenda.book({ worker: 'yuri', date: '2026-12-03', time: '14:00', client_phone: CLIENT, client_name: 'Ana', require_confirmation: true });
   assert.equal(desk.workerFor(YURI), 'yuri');
   assert.match((await desk.handleText('yuri', 'agenda'))[0], /Ana ⏳ \(sin responder\)/);
   assert.match((await desk.handleText('yuri', 'mis citas de hoy'))[0], /Tus citas del jueves 3/);
