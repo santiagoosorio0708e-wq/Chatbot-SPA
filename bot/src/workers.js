@@ -31,6 +31,7 @@ export function createWorkerDesk({
   );
   const byPhone = Object.fromEntries(Object.entries(phones).map(([id, p]) => [p, id]));
   const noticeToAppt = new Map(); // id del mensaje de aviso -> id de la cita (para respuestas citadas)
+  const helpSentAt = new Map(); // la ayuda se envía como máximo una vez cada 6 horas
 
   const when = (a) => `${fmt12(a.start)} a ${fmt12(a.end)}`;
 
@@ -75,6 +76,9 @@ export function createWorkerDesk({
     const today = todayIn(timezone, now());
     const date = /agenda|citas/.test(t) && !parseDate(text, today) ? today : parseDate(text, today);
     if (!date) {
+      const t0 = now().getTime();
+      if (t0 - (helpSentAt.get(workerId) || 0) < 6 * 3_600_000) return [];
+      helpSentAt.set(workerId, t0);
       return [[
         'Hola 👋 Este número está registrado como encargada.',
         '',

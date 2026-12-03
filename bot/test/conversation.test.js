@@ -110,3 +110,70 @@ test('menu reinicia la conversación', async () => {
   await say('E', '1');
   assert.match(await say('E', 'menu'), /Qué deseas hacer/);
 });
+
+// ---------- comportamiento con mucho flujo: sin spam ----------
+
+test('si saludan varias veces, el menú se envía una sola vez', async () => {
+  const { say } = setup();
+  assert.match(await say('G', 'hola'), /Agendar una cita/);
+  assert.equal(await say('G', 'hola'), '');
+  assert.equal(await say('G', 'buenas tardes'), '');
+  assert.equal(await say('G', 'Holaaa'), '');
+  // pero si pide el menú explícitamente, sí se lo muestra
+  assert.match(await say('G', 'menu'), /Agendar una cita/);
+});
+
+test('comentarios que no tienen que ver con citas se ignoran', async () => {
+  const { say } = setup();
+  assert.match(await say('C', 'hola'), /Agendar una cita/);
+  assert.equal(await say('C', 'que lindo día hoy'), '');
+  assert.equal(await say('C', 'jajaja'), '');
+  // el primer mensaje de alguien nuevo, aunque no sea saludo, recibe el menú una vez
+  assert.match(await say('N', 'buenas info del spa'), /Agendar una cita/);
+  assert.equal(await say('N', 'info del spa'), '');
+});
+
+test('en medio del agendamiento: saludo o comentario no rompe el flujo y solo se recuerda una vez', async () => {
+  const { scheduler, say } = setup();
+  await say('F', 'hola');
+  await say('F', '1');
+  await say('F', 'Fernanda');
+  assert.match(await say('F', '1'), /Para qué día/);
+  assert.equal(await say('F', 'hola'), ''); // saludo a mitad: se ignora, no reinicia
+  assert.match(await say('F', 'ay qué pena la demora'), /No entendí la fecha/); // un solo recordatorio
+  assert.equal(await say('F', 'es que estaba ocupada'), ''); // ya no insiste
+  assert.equal(await say('F', 'jaja'), '');
+  assert.match(await say('F', 'mañana a las 2 pm'), /Listo, Fernanda/); // el flujo sigue intacto
+  assert.equal(scheduler.booked.length, 1);
+});
+
+test('una pregunta no se toma como nombre', async () => {
+  const { say } = setup();
+  await say('P', '1');
+  assert.match(await say('P', 'cuánto vale el masaje?'), /escribe el nombre/);
+  assert.equal(await say('P', 'gracias'), '');
+  assert.match(await say('P', 'Paola'), /Con cuál de nuestras encargadas/);
+});
+
+test('después de agendar el bot cierra el chat y no responde más', async () => {
+  const { say } = setup();
+  const reply = await say('Z', 'cita con ivon mañana a las 8 am');
+  assert.match(reply, /nombre/);
+  const done = await say('Z', 'Zulma');
+  assert.match(done, /Listo, Zulma/);
+  assert.match(done, /cerramos este chat/);
+  assert.equal(await say('Z', 'gracias!!'), '');
+  assert.equal(await say('Z', 'hola'), '');
+  assert.equal(await say('Z', '👍'), '');
+  // solo si pide algo de la agenda se vuelve a abrir
+  assert.match(await say('Z', 'quiero ver mis citas'), /Tus próximas citas/);
+});
+
+test('cancelar también cierra el chat', async () => {
+  const { say } = setup();
+  await say('K', 'cita con maria mañana a las 8 am');
+  await say('K', 'Karen');
+  assert.match(await say('K', 'cancelar'), /Cuál cita quieres cancelar/);
+  assert.match(await say('K', '1'), /cerramos este chat/);
+  assert.equal(await say('K', 'ok gracias'), '');
+});

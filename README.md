@@ -60,6 +60,22 @@ Yuri: "no" → clienta: "😔 Lo sentimos, Ana. Yuri no tiene disponibilidad el 
 Los números se configuran en `WORKER_PHONE_YURI`, `WORKER_PHONE_IVON` y `WORKER_PHONE_MARIA` (con código de país, ej. `573001234567`).
 Cada encargada debe **guardar el número del spa** en sus contactos y escribirle una vez.
 
+## Conversación sin spam (pensado para un número con mucho flujo)
+
+| Situación | Qué hace el bot |
+|---|---|
+| La saludan varias veces ("hola", "buenas"…) | Envía el menú **una sola vez** (cada 12 h). Los demás saludos se ignoran. |
+| Comentarios que no tienen que ver con citas | Se **ignoran**. Solo el primer mensaje de alguien nuevo recibe el menú. |
+| Saludo o comentario a mitad del agendamiento | No reinicia nada: recuerda la pregunta **una vez** y luego espera en silencio la respuesta. |
+| Termina de agendar (o cancela) | Avisa *"Con esto cerramos este chat"* y **no responde nada más** por 12 h, salvo que escriba *menu*, *agendar*, *cancelar* o *mis citas*. La confirmación de la encargada sí le llega. |
+| Stickers, fotos, videos, audios, documentos | Se **ignoran por completo** (aunque la foto traiga texto). |
+| Un error técnico | Avisa como máximo una vez cada 10 minutos. |
+| Tope por chat | Nunca más de 12 mensajes del bot a una misma clienta en 10 minutos. |
+
+Con mucho flujo, cada chat se atiende en paralelo (el *escribiendo…* de una clienta no hace esperar a otra) y
+solo la salida a la red va de a un mensaje. Un vigilante reconecta WhatsApp solo si la conexión se queda colgada,
+y un error en un mensaje nunca tumba el bot.
+
 ## Cuidado del número (anti-bloqueo)
 
 Conectarse como dispositivo vinculado no es la API oficial de Meta, así que el bot está hecho para
@@ -72,7 +88,7 @@ entrega) de otro bot que lleva meses funcionando sin bloqueos, con protecciones 
 | Ritmo humano | Marca como leído, muestra *escribiendo…* 1–3,5 s según el largo del texto, y deja 0,7–1,5 s entre mensajes. Envía uno a la vez. |
 | Nunca escribe primero a desconocidos | Solo responde a quien escribió, y avisa a las encargadas (que tienen guardado el número). |
 | Freno anti-bucle | Si un chat manda más de 8 mensajes en un minuto o 40 en 10 minutos (por ejemplo otro bot), se le deja de responder 30 min. |
-| Límite por hora | Máximo `WA_MAX_PER_HOUR` mensajes (150) por hora para todo el número. |
+| Límite por hora | Máximo `WA_MAX_PER_HOUR` mensajes (400) por hora para todo el número, y `WA_MAX_PER_CHAT` (12) por chat cada 10 min. |
 | Atención manual | Si la dueña responde un chat a mano desde el celular, el bot se calla ahí 12 h. Escribir **/bot** en ese chat lo reactiva. |
 | Solo chats individuales | Ignora grupos, estados, canales y difusiones. |
 | Sin mensajes viejos | Al reconectar no responde mensajes de más de 10 minutos. |
@@ -198,7 +214,10 @@ de Render alcanzan para tenerlo encendido todo el mes. Como respaldo, puedes cre
 | `WORKER_PHONE_YURI` / `_IVON` / `_MARIA` | vacío | WhatsApp de cada encargada; vacío = se confirma sola |
 | `DATABASE_URL` | vacío | Postgres para citas y sesión de WhatsApp (sin ella: SQLite y carpeta local) |
 | `ADMIN_TOKEN` | vacío | Clave del panel `/admin` y de la vinculación de WhatsApp |
-| `WA_MAX_PER_HOUR` | `150` | Máximo de mensajes enviados por hora |
+| `WA_MAX_PER_HOUR` | `400` | Máximo de mensajes enviados por hora |
+| `WA_MAX_PER_CHAT` | `12` | Máximo de mensajes del bot a una clienta cada 10 min (las encargadas no tienen tope) |
+| `CHAT_CLOSED_HOURS` | `12` | Horas que el chat queda cerrado tras agendar o cancelar |
+| `GREETING_COOLDOWN_HOURS` | `12` | El menú de bienvenida se envía una vez en este tiempo |
 | `MANUAL_MUTE_HOURS` | `12` | Horas que el bot se calla en un chat tras una respuesta manual |
 | `WHATSAPP` | activo | `off` para arrancar sin conectarse (pruebas con el simulador) |
 | `KEEP_ALIVE` | activo en Render | `false` para desactivar la auto-visita |

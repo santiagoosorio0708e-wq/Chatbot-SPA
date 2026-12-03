@@ -9,7 +9,8 @@ test('extrae el texto de los distintos tipos de mensaje', () => {
     { kind: 'text', text: 'si', quotedId: 'ABC' },
   );
   assert.equal(extractText({ ephemeralMessage: { message: { conversation: 'x' } } }).text, 'x');
-  assert.equal(extractText({ imageMessage: { caption: 'mi foto' } }).text, 'mi foto');
+  assert.equal(extractText({ imageMessage: { caption: 'mi foto' } }).kind, 'media'); // fotos: se ignoran aunque traigan texto
+  assert.equal(extractText({ audioMessage: {} }).kind, 'media');
   assert.equal(extractText({ imageMessage: {} }).kind, 'media');
   assert.equal(extractText({ reactionMessage: { text: '👍' } }).kind, 'ignore');
   assert.equal(extractText({ stickerMessage: {} }).kind, 'ignore');

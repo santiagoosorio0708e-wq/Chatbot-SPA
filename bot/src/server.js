@@ -28,8 +28,8 @@ export function createApp({ conversation, whatsapp, scheduler, desk, config, log
   /** Decide quién atiende el mensaje: una encargada o una clienta. */
   async function route({ from, text, quotedId, profileName }) {
     const workerId = desk.workerFor(from);
-    if (workerId) return text ? desk.handleText(workerId, text, quotedId) : [];
-    if (!text) return ['Por ahora solo puedo leer mensajes de texto 🙏. Escribe *menu* para ver las opciones.'];
+    if (!text) return []; // stickers, fotos, audios, etc.: se ignoran por completo
+    if (workerId) return desk.handleText(workerId, text, quotedId);
     return conversation.handle(from, text, profileName);
   }
 

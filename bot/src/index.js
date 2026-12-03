@@ -14,6 +14,7 @@ const whatsapp = createWhatsApp({
   pool,
   authDir: config.waAuthDir,
   dryRun: !config.whatsappEnabled,
+  isUnlimited: (to) => Boolean(desk.workerFor(to)),
   onMessage: (msg) => app.handleIncoming(msg),
   // Aprender el identificador interno (@lid) de cada encargada para reconocerla siempre.
   onOpen: async () => { for (const p of desk.phones()) await whatsapp.learnLid(p); },
@@ -81,4 +82,7 @@ async function shutdown(signal) {
   server.close(() => process.exit(0));
 }
 process.on('SIGTERM', () => shutdown('SIGTERM'));
+// Un error inesperado en un mensaje nunca debe tumbar el bot: se registra y se sigue atendiendo.
+process.on('unhandledRejection', (err) => console.error('[error no controlado]', err));
+process.on('uncaughtException', (err) => console.error('[excepción no controlada]', err));
 process.on('SIGINT', () => shutdown('SIGINT'));

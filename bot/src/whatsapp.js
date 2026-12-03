@@ -13,11 +13,13 @@
 //  • Freno anti-bucle: si un chat manda demasiados mensajes seguidos (por ejemplo,
 //    otro bot), deja de responderle un rato. Los bucles bot-contra-bot son de lo
 //    que más bloqueos causa.
-//  • Límite de mensajes por hora para todo el número.
+//  • Límite de mensajes por hora para todo el número y tope por chat cada 10 minutos.
+//  • Ignora por completo stickers, fotos, videos, audios y documentos.
+//  • Vigilante: si la conexión se queda colgada, reconecta sola.
 //  • Si la dueña responde a mano desde el celular, el bot se calla en ese chat.
 //  • Ignora mensajes viejos al reconectar y reconecta con esperas crecientes.
 import makeWASocket, {
-  Browsers, DisconnectReason, fetchLatestBaileysVersion, jidNormalizedUser,
+  Browsers, DisconnectReason, fetchLatestBaileysVersion, generateMessageIDV2, jidNormalizedUser,
   makeCacheableSignalKeyStore, proto,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
@@ -49,15 +51,18 @@ export function typingDelay(text) {
   return Math.min(3500, 900 + String(text).length * 12) + rand(0, 400);
 }
 
-/** Extrae el texto de un mensaje entrante (normal, con formato, pie de foto…). */
+/**
+ * Extrae el texto de un mensaje entrante. Solo cuenta el texto escrito: stickers, fotos,
+ * videos, audios, documentos, ubicaciones y contactos se ignoran por completo
+ * (aunque la foto traiga un comentario).
+ */
 export function extractText(message) {
   const m = message?.ephemeralMessage?.message || message?.viewOnceMessage?.message
     || message?.viewOnceMessageV2?.message || message?.documentWithCaptionMessage?.message || message;
   if (!m) return { kind: 'empty' };
   if (m.protocolMessage || m.reactionMessage || m.pollUpdateMessage || m.stickerMessage
     || m.senderKeyDistributionMessage && Object.keys(m).length === 1) return { kind: 'ignore' };
-  const text = m.conversation || m.extendedTextMessage?.text || m.imageMessage?.caption
-    || m.videoMessage?.caption || m.documentMessage?.caption || '';
+  const text = m.conversation || m.extendedTextMessage?.text || '';
   const quotedId = m.extendedTextMessage?.contextInfo?.stanzaId || null;
   if (text.trim()) return { kind: 'text', text: text.trim().slice(0, 1000), quotedId };
   return { kind: 'media' };
@@ -69,7 +74,11 @@ export function createWhatsApp({
   logger = console,
   onMessage = async () => {},
   onOpen = async () => {},
-  maxPerHour = Number(process.env.WA_MAX_PER_HOUR || 150),
+  maxPerHour = Number(process.env.WA_MAX_PER_HOUR || 400),
+  // Tope de mensajes del bot a un mismo chat cada 10 minutos (evita spam si algo falla).
+  maxPerChat = Number(process.env.WA_MAX_PER_CHAT || 12),
+  // Chats sin ese tope (las encargadas pueden recibir muchos avisos seguidos).
+  isUnlimited = () => false,
   manualMuteHours = Number(process.env.MANUAL_MUTE_HOURS || 12),
   maxMessageAgeSec = 10 * 60,
   dryRun = false, // sin conexión: los mensajes se muestran en la consola (pruebas)
@@ -85,6 +94,8 @@ export function createWhatsApp({
   const muted = new Map(); // chat -> hasta cuándo el bot no responde
   const inbound = new Map(); // chat -> marcas de tiempo de sus mensajes recientes (anti-bucle)
   const sentTimes = []; // marcas de tiempo de envíos (límite por hora)
+  const sentPerChat = new Map(); // chat -> marcas de tiempo de lo que el bot le envió
+  const chatChains = new Map(); // chat -> cola de envíos (orden dentro de cada chat)
 
   let sock = null;
   let auth = null;
@@ -95,8 +106,10 @@ export function createWhatsApp({
   let stopping = false;
   let retries = 0;
   let reconnectTimer = null;
-  let sendChain = Promise.resolve();
+  let sendGate = Promise.resolve(); // la salida a la red es de a un mensaje a la vez
   let lastSendAt = 0;
+  let statusSince = Date.now();
+  const setStatus = (x) => { if (x !== status) { status = x; statusSince = Date.now(); } };
 
   const setLid = (lid, pn) => {
     const p = digits(pn);
@@ -146,6 +159,15 @@ export function createWhatsApp({
     return sentTimes.length < maxPerHour;
   }
 
+  function chatBudgetLeft(jid, to) {
+    if (isUnlimited(to)) return true;
+    const now = Date.now();
+    const list = (sentPerChat.get(jid) || []).filter((t) => now - t < 10 * 60_000);
+    sentPerChat.set(jid, list);
+    if (sentPerChat.size > 3000) sentPerChat.delete(sentPerChat.keys().next().value);
+    return list.length < maxPerChat;
+  }
+
   async function waitUntilOpen(maxMs = 20_000) {
     const start = Date.now();
     while (status !== 'open' && !stopping && Date.now() - start < maxMs) await sleep(400);
@@ -160,6 +182,7 @@ ${text}
 `);
       return Promise.resolve({ ok: true, id: `prueba-${Date.now()}-${rand(0, 1e6)}` });
     }
+    const jid = toJid(to);
     const run = async () => {
       if (!(await waitUntilOpen())) {
         logger.error(`[whatsapp] Sin conexión; no se pudo enviar a ${to}.`);
@@ -169,21 +192,38 @@ ${text}
         logger.error(`[whatsapp] Límite de ${maxPerHour} mensajes/hora alcanzado; no se envió a ${to}.`);
         return { ok: false };
       }
-      const jid = toJid(to);
-      const gap = rand(700, 1500) - (Date.now() - lastSendAt);
-      if (gap > 0) await sleep(gap);
+      if (!chatBudgetLeft(jid, to)) {
+        logger.warn(`[whatsapp] Tope de ${maxPerChat} mensajes en 10 min para ${to}; no se envía más (anti-spam).`);
+        return { ok: false, limited: true };
+      }
       try {
+        // "escribiendo…" corre en paralelo para cada chat: con mucho flujo nadie espera a los demás.
         if (typing) {
           await sock.sendPresenceUpdate('composing', jid).catch(() => {});
           await sleep(typingDelay(text));
           await sock.sendPresenceUpdate('paused', jid).catch(() => {});
         }
-        const msg = await Promise.race([
-          sock.sendMessage(jid, { text }),
-          sleep(20_000).then(() => { throw new Error('tiempo de envío agotado'); }),
-        ]);
-        lastSendAt = Date.now();
-        sentTimes.push(lastSendAt);
+        // La salida a la red sí va de a uno, con una pequeña pausa entre mensajes.
+        const deliver = async () => {
+          const gap = rand(250, 600) - (Date.now() - lastSendAt);
+          if (gap > 0) await sleep(gap);
+          // El id se genera antes de enviar, para que el eco de este mensaje nunca
+          // se confunda con una respuesta manual de la dueña.
+          const messageId = generateMessageIDV2(sock.user?.id);
+          botIds.set(messageId, true);
+          sentCache.set(messageId, { conversation: text });
+          const msg = await Promise.race([
+            sock.sendMessage(jid, { text }, { messageId }),
+            sleep(20_000).then(() => { throw new Error('tiempo de envío agotado'); }),
+          ]);
+          lastSendAt = Date.now();
+          return msg;
+        };
+        const pending = sendGate.then(deliver, deliver);
+        sendGate = pending.catch(() => {});
+        const msg = await pending;
+        sentTimes.push(Date.now());
+        (sentPerChat.get(jid) || sentPerChat.set(jid, []).get(jid)).push(Date.now());
         if (msg?.key?.id) {
           botIds.set(msg.key.id, true);
           if (msg.message) sentCache.set(msg.key.id, msg.message);
@@ -194,8 +234,11 @@ ${text}
         return { ok: false };
       }
     };
-    const p = sendChain.then(run, run);
-    sendChain = p.catch(() => {});
+    const prev = chatChains.get(jid) || Promise.resolve();
+    const p = prev.then(run, run);
+    const tail = p.catch(() => {});
+    chatChains.set(jid, tail);
+    tail.then(() => { if (chatChains.get(jid) === tail) chatChains.delete(jid); });
     return p;
   }
 
@@ -270,7 +313,7 @@ ${text}
   async function connect() {
     if (stopping) return;
     try { sock?.ev.removeAllListeners(); sock?.end(undefined); } catch { /* ya cerrado */ }
-    status = 'starting';
+    setStatus('starting');
     qr = null;
     pairingCode = null;
 
@@ -309,10 +352,10 @@ ${text}
     sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr: newQr }) => {
       if (newQr) {
         qr = newQr;
-        if (status !== 'pairing') status = 'qr';
+        if (status !== 'pairing') setStatus('qr');
       }
       if (connection === 'open') {
-        status = 'open';
+        setStatus('open');
         qr = null;
         pairingCode = null;
         retries = 0;
@@ -321,16 +364,16 @@ ${text}
         setTimeout(() => Promise.resolve(onOpen()).catch(() => {}), 3000);
       }
       if (connection === 'close') {
-        if (stopping) { status = 'closed'; return; }
+        if (stopping) { setStatus('closed'); return; }
         const code = lastDisconnect?.error?.output?.statusCode;
         if (code === DisconnectReason.loggedOut) {
-          status = 'logged_out';
+          setStatus('logged_out');
           logger.warn('[whatsapp] La sesión se cerró desde el celular. Hay que vincular de nuevo desde /admin/whatsapp.');
           await auth.clear().catch(() => {});
           scheduleReconnect(3000);
           return;
         }
-        status = 'closed';
+        setStatus('closed');
         if (code === DisconnectReason.restartRequired) { scheduleReconnect(1500); return; }
         // connectionReplaced: otra sesión tomó el control; esperar más antes de reintentar.
         const base = code === DisconnectReason.connectionReplaced ? 60_000 : 3000;
@@ -343,14 +386,26 @@ ${text}
   }
 
   return {
-    start: () => connect().catch((err) => {
-      logger.error('[whatsapp] No se pudo iniciar', err);
-      scheduleReconnect(10_000);
-    }),
+    start() {
+      // Vigilante: si la conexión queda colgada (ni abierta ni esperando QR) más de
+      // 4 minutos, se fuerza una reconexión. Así el bot se recupera solo.
+      setInterval(() => {
+        if (stopping) return;
+        if (['starting', 'closed'].includes(status) && Date.now() - statusSince > 4 * 60_000) {
+          logger.warn(`[whatsapp] Conexión atascada en "${status}"; reconectando.`);
+          statusSince = Date.now();
+          scheduleReconnect(0);
+        }
+      }, 60_000).unref();
+      return connect().catch((err) => {
+        logger.error('[whatsapp] No se pudo iniciar', err);
+        scheduleReconnect(10_000);
+      });
+    },
     async stop() {
       stopping = true;
       clearTimeout(reconnectTimer);
-      try { await sendChain; } catch { /* nada */ }
+      try { await sendGate; } catch { /* nada */ }
       try { sock?.ev.removeAllListeners(); sock?.end(undefined); } catch { /* nada */ }
     },
     sendText,
@@ -361,7 +416,7 @@ ${text}
       if (!sock || status === 'open') throw new Error('WhatsApp ya está conectado');
       if (sock.authState.creds.registered) throw new Error('Ya hay una sesión registrada');
       pairingCode = await sock.requestPairingCode(digits(phone));
-      status = 'pairing';
+      setStatus('pairing');
       return pairingCode;
     },
 
@@ -369,7 +424,7 @@ ${text}
     async logout() {
       try { await sock?.logout(); } catch { /* si ya estaba cerrada */ }
       await auth?.clear().catch(() => {});
-      status = 'logged_out';
+      setStatus('logged_out');
       scheduleReconnect(2000);
     },
 

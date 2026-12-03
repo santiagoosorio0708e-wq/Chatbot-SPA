@@ -15,8 +15,14 @@ const STATE = {
 };
 
 const DATE_ERRORS = new Set(['past_date', 'closed_day', 'too_far', 'bad_date']);
-const GREETING = /^(hola|holi|buenas|buenos dias|buen dia|buenas tardes|buenas noches|hi|hello)\b/;
+const GREETING = /^(hola+|holi|ola|buenas|buenos dias|buen dia|buenas tardes|buenas noches|hi|hello|hey|saludos)\b/;
 const RESET = /^(menu|inicio|salir|volver|0|reiniciar)$/;
+// Palabras que muestran que la persona quiere algo de la agenda (aunque empiece saludando).
+const INTENT = /agend|reserv|separ|apart|turno|cita|cancel|yuri|ivon|maria/;
+// Con el chat cerrado (tras agendar o cancelar) solo estas palabras lo vuelven a abrir.
+const REOPEN = /^(menu|inicio)$|\b(agendar|agenda|nueva cita|otra cita|reservar|cancelar|mis citas)\b/;
+// Un mensaje que claramente no es un nombre (preguntas, números, comentarios).
+const NOT_A_NAME = /[?¿\d@#]|\b(precio|cuanto|valor|donde|direccion|ubicacion|horario|gracias|ok|okay|jaja|jeje|si|no|listo|dale|info|informacion|promo)\b/;
 const TIME_HINT = /\d\s*(am|pm|a\.? ?m|p\.? ?m)\b|\d[:h]\d{2}|\ba las? \d|\d\s*(y media|y cuarto|de la (manana|tarde))|medio ?dia/;
 
 const num = (i) => (i >= 1 && i <= 9 ? `${i}️⃣` : `${i}.`);
@@ -26,6 +32,11 @@ export function createConversation({
   timezone = 'America/Bogota',
   businessName = 'Spa Diosa',
   sessionTtlMin = 30,
+  // Tras agendar o cancelar, el chat queda cerrado estas horas: el bot no responde
+  // nada más (salvo que la clienta escriba *menu*, *agendar* o *cancelar*).
+  closedHours = Number(process.env.CHAT_CLOSED_HOURS || 12),
+  // El saludo con el menú se envía una sola vez en este tiempo.
+  greetingCooldownHours = Number(process.env.GREETING_COOLDOWN_HOURS || 12),
   now = () => new Date(),
   logger = console,
   // ¿La encargada debe aceptar la cita? (true si tiene número de WhatsApp configurado)
@@ -38,6 +49,33 @@ export function createConversation({
     setTimeout(() => Promise.resolve().then(() => fn(a)).catch((err) => logger.error?.('[aviso encargada]', err)), 0);
   };
   const sessions = new Map();
+  const closedUntil = new Map(); // teléfono -> hasta cuándo el chat está cerrado
+  const greetedAt = new Map(); // teléfono -> cuándo se le envió el menú de bienvenida
+
+  const prune = (map, ms) => {
+    if (map.size < 5000) return;
+    const t = now().getTime();
+    for (const [k, v] of map) if (t - v > ms) map.delete(k);
+  };
+  const recentlyGreeted = (phone) => now().getTime() - (greetedAt.get(phone) || 0) < greetingCooldownHours * 3_600_000;
+  const markGreeted = (phone) => { greetedAt.set(phone, now().getTime()); prune(greetedAt, greetingCooldownHours * 3_600_000); };
+  const closeChat = (phone) => {
+    closedUntil.set(phone, now().getTime() + closedHours * 3_600_000);
+    prune(closedUntil, 0);
+  };
+  const CLOSING = `Con esto cerramos este chat 💜. Si más adelante necesitas algo, escribe *menu*.`;
+
+  /**
+   * Respuesta a algo que no encaja con la pregunta actual: se recuerda la pregunta
+   * UNA sola vez; si la persona sigue escribiendo otras cosas, el bot se queda callado
+   * (no hace spam) y la conversación sigue esperando la respuesta.
+   */
+  function nudge(s, message) {
+    const out = s.nudged === s.state ? [] : [message];
+    s.nudged = s.state;
+    out.nudge = true;
+    return out;
+  }
 
   function getSession(phone) {
     const t = now().getTime();
@@ -188,6 +226,7 @@ export function createConversation({
         require_confirmation: Boolean(needsConfirmation(d.worker)),
       });
       reset(s);
+      closeChat(phone);
       background(onBooked, a);
       const pending = a.status === 'pending';
       return [[
@@ -202,7 +241,9 @@ export function createConversation({
         '',
         pending
           ? `⏳ Ya le avisamos a ${a.worker_name}. En cuanto la confirme te escribimos por aquí.`
-          : 'Si necesitas cancelarla, escribe *cancelar*. ¡Te esperamos!',
+          : '¡Te esperamos! Si necesitas cancelarla, escribe *cancelar*.',
+        '',
+        CLOSING,
       ].join('\n')];
     } catch (err) {
       if (!(err instanceof SchedulerError)) throw err;
@@ -255,7 +296,7 @@ export function createConversation({
     }
     const time = parseTime(text);
     if (time) return tryBook(s, phone, time);
-    return ['No entendí la hora 🤔. Escríbela así: *2:30 pm* o *14:30*. Si quieres otro día, escribe la fecha.'];
+    return nudge(s, 'No entendí la hora 🤔. Escríbela así: *2:30 pm* o *14:30*. Si quieres otro día, escribe la fecha.');
   }
 
   async function startBooking(s, phone, text) {
@@ -295,13 +336,14 @@ export function createConversation({
     const idx = Number(t) - 1;
     const id = s.data.cancelIds?.[idx];
     if (!Number.isInteger(idx) || id === undefined) {
-      return [`Responde con un número del 1 al ${s.data.cancelIds.length}, o *menu* para salir.`];
+      return nudge(s, `Responde con un número del 1 al ${s.data.cancelIds.length}, o *menu* para salir.`);
     }
     reset(s);
     try {
       const a = await scheduler.cancel(id, phone);
       background(onCancelled, a);
-      return [`❌ Cita cancelada: ${apptLine(a)}.\n\nEse horario quedó libre. Si quieres agendar otra, escribe *agendar*.`];
+      closeChat(phone);
+      return [`❌ Cita cancelada: ${apptLine(a)}.\n\nEse horario quedó libre. Si quieres agendar otra, escribe *agendar*.\n\n${CLOSING}`];
     } catch (err) {
       if (err instanceof SchedulerError && err.status === 404) return ['Esa cita ya no estaba activa.'];
       throw err;
@@ -310,76 +352,111 @@ export function createConversation({
 
   // ---------- entrada principal ----------
 
+  async function route(s, phone, text, t) {
+    switch (s.state) {
+      case STATE.NAME: {
+        if (t === '1' && s.profileName) {
+          s.name = s.profileName;
+        } else {
+          const name = String(text).trim().replace(/\s+/g, ' ');
+          if (name.length < 2 || name.length > 40 || !/\p{L}/u.test(name)
+            || name.split(' ').length > 4 || NOT_A_NAME.test(t)) {
+            return nudge(s, s.profileName
+              ? `Para seguir, responde *1* si la cita es para *${s.profileName}* o escribe el nombre de la persona. 🙂`
+              : 'Para seguir, escribe el nombre de la persona para la cita. 🙂');
+          }
+          s.name = name.replace(/\p{L}+/gu, (w) => w[0].toUpperCase() + w.slice(1));
+        }
+        return advance(s, phone);
+      }
+
+      case STATE.WORKER: {
+        const list = await workers();
+        const id = matchWorker(t, list);
+        if (!id) return nudge(s, `Para seguir, elige un número del 1 al ${list.length}:\n\n${await askWorkerText()}`);
+        s.data.worker = id;
+        return advance(s, phone);
+      }
+
+      case STATE.DATE: {
+        const date = parseDate(text, today());
+        if (!date) return nudge(s, `No entendí la fecha 🤔.\n\n${askDateText()}`);
+        s.data.date = date;
+        if (TIME_HINT.test(t)) s.data.time = parseTime(text);
+        return advance(s, phone);
+      }
+
+      case STATE.TIME:
+        return handleTimeOrDate(s, phone, text);
+
+      case STATE.SUGGEST: {
+        const choice = s.data.menu?.[Number(t) - 1];
+        if (/^\d$/.test(t) && choice) {
+          return choice.type === 'book' ? tryBook(s, phone, choice.time) : showSlots(s);
+        }
+        return handleTimeOrDate(s, phone, text);
+      }
+
+      case STATE.CANCEL:
+        return confirmCancel(s, phone, t);
+
+      default: {
+        if (t === '3' || /cancel/.test(t)) return startCancel(s, phone);
+        if (t === '2' || /mis citas|ver (mis )?citas|consultar/.test(t)) return listAppointments(s, phone);
+        if (t === '1' || INTENT.test(t)) return startBooking(s, phone, text);
+        // Comentario que no tiene que ver con citas: la primera vez se muestra el menú
+        // (por si es alguien nuevo); después se ignora para no hacer spam.
+        if (recentlyGreeted(phone)) return [];
+        markGreeted(phone);
+        return [menuText(s)];
+      }
+    }
+  }
+
+  // ---------- entrada principal ----------
+
+  /** Devuelve los mensajes a enviar. Una lista vacía significa "no responder nada". */
   async function handle(phone, text, profileName) {
+    const t = normalize(text);
+    if (!t) return [];
     const s = getSession(phone);
     if (profileName) s.profileName = profileName;
-    const t = normalize(text);
+    const nowMs = now().getTime();
+
+    // Chat cerrado tras agendar o cancelar: silencio, salvo que pida algo de la agenda.
+    if (nowMs < (closedUntil.get(phone) || 0)) {
+      if (!REOPEN.test(t)) return [];
+      closedUntil.delete(phone);
+      reset(s);
+    }
 
     try {
-      if (RESET.test(t) || (GREETING.test(t) && t.split(' ').length <= 4)) {
+      if (RESET.test(t)) {
         reset(s);
+        markGreeted(phone);
         return [menuText(s)];
       }
 
-      switch (s.state) {
-        case STATE.NAME: {
-          if (t === '1' && s.profileName) {
-            s.name = s.profileName;
-          } else {
-            const name = String(text).trim().replace(/\s+/g, ' ');
-            if (name.length < 2 || name.length > 60 || !/\p{L}/u.test(name)) {
-              return ['Escribe un nombre válido, por favor. 🙂'];
-            }
-            s.name = name.replace(/\p{L}+/gu, (w) => w[0].toUpperCase() + w.slice(1));
-          }
-          return advance(s, phone);
-        }
-
-        case STATE.WORKER: {
-          const list = await workers();
-          const id = matchWorker(t, list);
-          if (!id) return [`Elige un número del 1 al ${list.length}, por favor.\n\n${await askWorkerText()}`];
-          s.data.worker = id;
-          return advance(s, phone);
-        }
-
-        case STATE.DATE: {
-          const date = parseDate(text, today());
-          if (!date) return [`No entendí la fecha 🤔.\n\n${askDateText()}`];
-          s.data.date = date;
-          if (TIME_HINT.test(t)) s.data.time = parseTime(text);
-          return advance(s, phone);
-        }
-
-        case STATE.TIME:
-          return handleTimeOrDate(s, phone, text);
-
-        case STATE.SUGGEST: {
-          const choice = s.data.menu?.[Number(t) - 1];
-          if (/^\d$/.test(t) && choice) {
-            return choice.type === 'book' ? tryBook(s, phone, choice.time) : showSlots(s);
-          }
-          return handleTimeOrDate(s, phone, text);
-        }
-
-        case STATE.CANCEL:
-          return confirmCancel(s, phone, t);
-
-        default: {
-          if (t === '3' || /cancel/.test(t)) return startCancel(s, phone);
-          if (t === '2' || /mis citas|ver (mis )?citas|consultar/.test(t)) return listAppointments(s, phone);
-          if (t === '1' || /agend|reserv|separ|apart|turno|cita|yuri|ivon|maria/.test(t)) {
-            return startBooking(s, phone, text);
-          }
-          return [menuText(s)];
-        }
+      // Saludos: el menú se envía una sola vez; repetir "hola" no genera más mensajes
+      // y, si está agendando, no interrumpe la conversación.
+      if (GREETING.test(t) && t.split(' ').length <= 5 && !INTENT.test(t)) {
+        if (s.state !== STATE.IDLE || recentlyGreeted(phone)) return [];
+        markGreeted(phone);
+        return [menuText(s)];
       }
+
+      const out = await route(s, phone, text, t);
+      if (!out.nudge) s.nudged = null;
+      return out;
     } catch (err) {
       logger.error?.('[conversation] error', err);
       reset(s);
+      // El aviso de error se envía como máximo una vez cada 10 minutos.
+      if (nowMs - (s.lastErrorAt || 0) < 10 * 60_000) return [];
+      s.lastErrorAt = nowMs;
       return ['😓 Tuvimos un problema técnico. Intenta de nuevo en un momento, por favor.'];
     }
   }
 
-  return { handle, sessions };
+  return { handle, sessions, closedUntil, greetedAt };
 }
