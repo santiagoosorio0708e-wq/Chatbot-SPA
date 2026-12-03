@@ -1,10 +1,8 @@
 import crypto from 'node:crypto';
 import express from 'express';
-import { addDays, fmt12, fmtDate, todayIn } from './parsers.js';
+import { renderAdminPage } from './adminPage.js';
+import { todayIn } from './parsers.js';
 import { extractMessages, isValidSignature } from './whatsapp.js';
-
-const escapeHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
-  { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 function safeEqual(a, b) {
   const x = Buffer.from(String(a || ''));
@@ -97,24 +95,14 @@ export function createApp({ conversation, whatsapp, scheduler, desk, config, log
     const fecha = /^\d{4}-\d{2}-\d{2}$/.test(req.query.fecha || '') ? req.query.fecha : today;
     try {
       const [cfg, list] = await Promise.all([scheduler.getConfig(), scheduler.dayAgenda(fecha)]);
-      const tk = encodeURIComponent(req.query.token);
-      const cols = cfg.workers.map((w) => {
-        const rows = list.filter((a) => a.worker === w.id).map((a) => `
-          <li><b>${fmt12(a.start)} – ${fmt12(a.end)}</b>${a.status === 'pending' ? ' <span title="La encargada aún no responde">⏳ pendiente</span>' : ' ✅'}<br>${escapeHtml(a.client_name)}
-          <br><a href="https://wa.me/${escapeHtml(a.client_phone)}">+${escapeHtml(a.client_phone)}</a> · #${a.id}</li>`).join('');
-        return `<section><h2>${escapeHtml(w.name)}</h2><ul>${rows || '<li class="empty">Sin citas</li>'}</ul></section>`;
-      }).join('');
-      res.send(`<!doctype html><html lang="es"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Agenda ${fecha}</title>
-<style>body{font-family:system-ui,sans-serif;margin:1rem;background:#faf7f5;color:#222}
-nav{display:flex;gap:1rem;align-items:center;margin-bottom:1rem}nav a{text-decoration:none}
-main{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:1rem}
-section{background:#fff;border-radius:12px;padding:.75rem 1rem;box-shadow:0 1px 3px #0001}
-ul{list-style:none;padding:0}li{padding:.5rem 0;border-bottom:1px solid #eee}.empty{color:#999}</style></head>
-<body><nav><a href="?token=${tk}&fecha=${addDays(fecha, -1)}">◀</a>
-<h1 style="margin:0;font-size:1.2rem">Agenda del ${escapeHtml(fmtDate(fecha))}</h1>
-<a href="?token=${tk}&fecha=${addDays(fecha, 1)}">▶</a><a href="?token=${tk}">Hoy</a></nav>
-<main>${cols}</main></body></html>`);
+      const [h, m] = new Intl.DateTimeFormat('en-GB', {
+        timeZone: config.timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+      }).format(new Date()).split(':').map(Number);
+      res.set('Cache-Control', 'no-store');
+      res.send(renderAdminPage({
+        fecha, today, nowMin: h * 60 + m, cfg, list,
+        token: String(req.query.token), businessName: config.businessName || 'Spa',
+      }));
     } catch (err) {
       logger.error('[admin]', err);
       res.status(500).send('Error consultando la agenda');
