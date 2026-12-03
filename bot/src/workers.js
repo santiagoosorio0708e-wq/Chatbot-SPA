@@ -1,6 +1,8 @@
 // Comunicación con las encargadas (Yuri, Ivon, Maria) por WhatsApp:
 // les avisa de cada cita nueva, ellas responden SI o NO, y el bot le cuenta
-// a la clienta lo que decidieron.
+// a la clienta lo que decidieron. Cualquier otra cosa que escriban (saludos,
+// conversación, fotos…) se ignora: el bot solo reacciona a respuestas de citas
+// y al pedido explícito de su agenda ("agenda", "agenda mañana", "mis citas").
 import { fmt12, fmtDate, normalize, parseDate, todayIn } from './parsers.js';
 import { SchedulerError } from './schedulerClient.js';
 
@@ -8,6 +10,8 @@ export const digits = (phone) => String(phone || '').replace(/\D/g, '');
 
 const YES = /^(si|1|acepto|aceptar|aceptada|aceptado|confirmo|confirmar|confirmada|ok|okay|dale|listo|claro)$/;
 const NO = /^(no|2|rechazo|rechazar|rechazada|rechazado|no puedo)$/;
+// Pedido explícito de agenda: el mensaje empieza por "agenda" o "mis citas" / "citas".
+const AGENDA = /^(mi |ver (mi |mis )?)?(agenda|citas|mis citas)\b/;
 
 /** "si", "SI 12", "no #12", "Sí!" -> { accept, id } ; cualquier otra cosa -> null */
 export function parseWorkerAnswer(text) {
@@ -31,7 +35,6 @@ export function createWorkerDesk({
   );
   const byPhone = Object.fromEntries(Object.entries(phones).map(([id, p]) => [p, id]));
   const noticeToAppt = new Map(); // id del mensaje de aviso -> id de la cita (para respuestas citadas)
-  const helpSentAt = new Map(); // la ayuda se envía como máximo una vez cada 6 horas
 
   const when = (a) => `${fmt12(a.start)} a ${fmt12(a.end)}`;
 
@@ -71,25 +74,19 @@ export function createWorkerDesk({
     return [`❌ Cita #${a.id} rechazada. Le avisamos a ${a.client_name} y ese horario quedó libre.`];
   }
 
+  /**
+   * Agenda de la encargada, solo si la pide explícitamente: "agenda", "mis citas",
+   * "agenda mañana", "citas 15/12". Cualquier otra conversación se ignora.
+   */
   async function agenda(workerId, text) {
     const t = normalize(text);
+    if (!AGENDA.test(t)) return [];
     const today = todayIn(timezone, now());
-    const date = /agenda|citas/.test(t) && !parseDate(text, today) ? today : parseDate(text, today);
-    if (!date) {
-      const t0 = now().getTime();
-      if (t0 - (helpSentAt.get(workerId) || 0) < 6 * 3_600_000) return [];
-      helpSentAt.set(workerId, t0);
-      return [[
-        'Hola 👋 Este número está registrado como encargada.',
-        '',
-        '• Para responder una cita nueva escribe *SI* o *NO*.',
-        '  Si tienes varias sin responder, agrega el código: *SI 12*.',
-        '• Para ver tus citas escribe *hoy*, *mañana* o una fecha (ej. *15/12*).',
-      ].join('\n')];
-    }
+    const date = parseDate(text, today) || today;
     const list = (await scheduler.dayAgenda(date)).filter((a) => a.worker === workerId);
     if (!list.length) return [`📅 No tienes citas el ${fmtDate(date)}.`];
-    return [`📅 Tus citas del ${fmtDate(date)}:\n\n${list.map((a) => `• *${when(a)}* — ${a.client_name}${a.status === 'pending' ? ' ⏳ (sin responder)' : ''} #${a.id}`).join('\n')}`];
+    const lines = list.map((a) => `• *${when(a)}* — ${a.client_name}${a.status === 'pending' ? ' ⏳ (sin responder)' : ''} #${a.id}`);
+    return [`📅 Tus citas del ${fmtDate(date)}:\n\n${lines.join('\n')}`];
   }
 
   return {
@@ -129,7 +126,8 @@ export function createWorkerDesk({
       let id = answer.id || noticeToAppt.get(quotedId) || null;
       if (!id) {
         const pending = await scheduler.workerPending(workerId);
-        if (!pending.length) return ['No tienes citas pendientes por responder 👍'];
+        // "si", "ok", "listo"… sin ninguna cita pendiente es charla normal: se ignora.
+        if (!pending.length) return [];
         if (pending.length > 1) {
           const word = answer.accept ? 'SI' : 'NO';
           return [[

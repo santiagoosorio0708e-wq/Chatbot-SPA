@@ -54,7 +54,9 @@ Yuri: "no" → clienta: "😔 Lo sentimos, Ana. Yuri no tiene disponibilidad el 
   Si tiene varias citas sin responder, puede **citar** (responder) el aviso de esa cita, o escribir el código: **SI 12**.
 - Solo la encargada de esa cita puede responderla, y solo cuenta la primera respuesta.
 - Si la clienta cancela, la encargada recibe un aviso.
-- Las encargadas pueden escribirle al bot **hoy**, **mañana** o una fecha (ej. *15/12*) para ver su agenda.
+- Las encargadas pueden escribir **agenda**, **agenda mañana** o **citas 15/12** para ver su agenda.
+- **Todo lo demás que escriba una encargada se ignora** (saludos, conversación, fotos, un "ok" o "si"
+  cuando no tiene citas pendientes): el bot solo reacciona a respuestas de citas y al pedido de agenda.
 - Si una encargada no tiene número configurado, sus citas se confirman solas.
 
 Los números se configuran en `WORKER_PHONE_YURI`, `WORKER_PHONE_IVON` y `WORKER_PHONE_MARIA` (con código de país, ej. `573001234567`).

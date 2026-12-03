@@ -104,7 +104,7 @@ test('con varias citas sin responder pide el código, o usa el aviso citado', as
   assert.match((await desk.handleText('yuri', 'no', 'wamid-2'))[0], /#2 rechazada/);
   // Con código explícito
   assert.match((await desk.handleText('yuri', 'si #1'))[0], /#1 aceptada/);
-  assert.match((await desk.handleText('yuri', 'si'))[0], /No tienes citas pendientes/);
+  assert.deepEqual(await desk.handleText('yuri', 'si'), []); // sin pendientes: charla normal, se ignora
 });
 
 test('una encargada no puede responder la cita de otra', async () => {
@@ -136,11 +136,20 @@ test('sin número configurado la cita se confirma sola', async () => {
   assert.match((await bot.handle(CLIENT, 'Ana')).join('\n'), /quedó agendada/);
 });
 
-test('la encargada puede consultar su agenda escribiendo "hoy"', async () => {
+test('la encargada ve su agenda solo si la pide explícitamente', async () => {
   const f = fakes();
   const desk = createWorkerDesk({ ...f, workerPhones: { yuri: YURI }, now });
   await f.scheduler.book({ worker: 'yuri', date: '2026-12-03', time: '14:00', client_phone: CLIENT, client_name: 'Ana', require_confirmation: true });
   assert.equal(desk.workerFor(YURI), 'yuri');
-  const r = await desk.handleText('yuri', 'hoy');
-  assert.match(r[0], /Ana ⏳ \(sin responder\)/);
+  assert.match((await desk.handleText('yuri', 'agenda'))[0], /Ana ⏳ \(sin responder\)/);
+  assert.match((await desk.handleText('yuri', 'mis citas de hoy'))[0], /Tus citas del jueves 3/);
+});
+
+test('lo que la encargada escriba que no sea sobre citas se ignora', async () => {
+  const f = fakes();
+  const desk = createWorkerDesk({ ...f, workerPhones: { yuri: YURI }, now });
+  for (const t of ['hola', 'buenos días', 'hoy no puedo ir temprano', 'mañana llego tarde', 'jajaja', 'ok', 'si', 'gracias']) {
+    assert.deepEqual(await desk.handleText('yuri', t), [], t);
+  }
+  assert.equal(f.sent.length, 0);
 });
