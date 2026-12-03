@@ -64,10 +64,10 @@ Cada encargada debe **guardar el número del spa** en sus contactos y escribirle
 
 | Situación | Qué hace el bot |
 |---|---|
-| La saludan varias veces ("hola", "buenas"…) | Envía el menú **una sola vez** (cada 12 h). Los demás saludos se ignoran. |
+| La saludan varias veces ("hola", "buenas"…) | Envía el menú **una sola vez** (cada 5 h). Los demás saludos se ignoran. |
 | Comentarios que no tienen que ver con citas | Se **ignoran**. Solo el primer mensaje de alguien nuevo recibe el menú. |
 | Saludo o comentario a mitad del agendamiento | No reinicia nada: recuerda la pregunta **una vez** y luego espera en silencio la respuesta. |
-| Termina de agendar (o cancela) | Avisa *"Con esto cerramos este chat"* y **no responde nada más** por 12 h, salvo que escriba *menu*, *agendar*, *cancelar* o *mis citas*. La confirmación de la encargada sí le llega. |
+| Termina de agendar (o cancela) | Avisa *"Con esto cerramos este chat"* y **no responde nada más** por 5 h; pasado ese tiempo, si vuelve a escribir, el bot la atiende de nuevo, salvo que escriba *menu*, *agendar*, *cancelar* o *mis citas*. La confirmación de la encargada sí le llega. |
 | Stickers, fotos, videos, audios, documentos | Se **ignoran por completo** (aunque la foto traiga texto). |
 | Un error técnico | Avisa como máximo una vez cada 10 minutos. |
 | Tope por chat | Nunca más de 12 mensajes del bot a una misma clienta en 10 minutos. |
@@ -89,9 +89,9 @@ entrega) de otro bot que lleva meses funcionando sin bloqueos, con protecciones 
 | Nunca escribe primero a desconocidos | Solo responde a quien escribió, y avisa a las encargadas (que tienen guardado el número). |
 | Freno anti-bucle | Si un chat manda más de 8 mensajes en un minuto o 40 en 10 minutos (por ejemplo otro bot), se le deja de responder 30 min. |
 | Límite por hora | Máximo `WA_MAX_PER_HOUR` mensajes (400) por hora para todo el número, y `WA_MAX_PER_CHAT` (12) por chat cada 10 min. |
-| Atención manual | Si la dueña responde un chat a mano desde el celular, el bot se calla ahí 12 h. Escribir **/bot** en ese chat lo reactiva. |
+| Atención manual | Si la dueña responde un chat a mano desde el celular, el bot se calla ahí 5 h. Escribir **/bot** en ese chat lo reactiva. |
 | Solo chats individuales | Ignora grupos, estados, canales y difusiones. |
-| Sin mensajes viejos | Al reconectar no responde mensajes de más de 10 minutos. |
+| Sin mensajes viejos | Al **vincular** el número solo atiende los mensajes que llegan desde ese instante: nunca responde chats anteriores ni pendientes. Tras un reinicio solo atiende lo de los últimos 2 minutos. |
 | Sesión persistente | La sesión se guarda en Supabase: reiniciar o desplegar **no** obliga a escanear el QR otra vez (vincular una y otra vez es mala señal). |
 | Una sola conexión | Un candado en Postgres impide que durante un despliegue haya dos conexiones a la vez con la misma sesión. |
 | Reconexión con calma | Si se cae, reintenta con esperas crecientes (hasta 5 min), nunca en ráfaga. |
@@ -216,9 +216,9 @@ de Render alcanzan para tenerlo encendido todo el mes. Como respaldo, puedes cre
 | `ADMIN_TOKEN` | vacío | Clave del panel `/admin` y de la vinculación de WhatsApp |
 | `WA_MAX_PER_HOUR` | `400` | Máximo de mensajes enviados por hora |
 | `WA_MAX_PER_CHAT` | `12` | Máximo de mensajes del bot a una clienta cada 10 min (las encargadas no tienen tope) |
-| `CHAT_CLOSED_HOURS` | `12` | Horas que el chat queda cerrado tras agendar o cancelar |
-| `GREETING_COOLDOWN_HOURS` | `12` | El menú de bienvenida se envía una vez en este tiempo |
-| `MANUAL_MUTE_HOURS` | `12` | Horas que el bot se calla en un chat tras una respuesta manual |
+| `CHAT_CLOSED_HOURS` | `5` | Horas que el chat queda cerrado tras agendar o cancelar |
+| `GREETING_COOLDOWN_HOURS` | `5` | El menú de bienvenida se envía una vez en este tiempo |
+| `MANUAL_MUTE_HOURS` | `5` | Horas que el bot se calla en un chat tras una respuesta manual |
 | `WHATSAPP` | activo | `off` para arrancar sin conectarse (pruebas con el simulador) |
 | `KEEP_ALIVE` | activo en Render | `false` para desactivar la auto-visita |
 | `SESSION_TTL_MINUTES` | `30` | Tras este tiempo sin escribir, la conversación reinicia |

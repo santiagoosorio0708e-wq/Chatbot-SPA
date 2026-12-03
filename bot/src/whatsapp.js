@@ -68,6 +68,12 @@ export function extractText(message) {
   return { kind: 'media' };
 }
 
+/** ¿El mensaje llegó después del corte (vinculación/conexión) y no es demasiado viejo? */
+export function isFresh(ts, acceptAfterSec, nowSec, maxAgeSec) {
+  if (!ts) return acceptAfterSec !== Number.MAX_SAFE_INTEGER; // sin hora: solo si ya hay conexión
+  return ts >= acceptAfterSec && nowSec - ts <= maxAgeSec;
+}
+
 export function createWhatsApp({
   pool = null,
   authDir = 'auth_info',
@@ -79,7 +85,7 @@ export function createWhatsApp({
   maxPerChat = Number(process.env.WA_MAX_PER_CHAT || 12),
   // Chats sin ese tope (las encargadas pueden recibir muchos avisos seguidos).
   isUnlimited = () => false,
-  manualMuteHours = Number(process.env.MANUAL_MUTE_HOURS || 12),
+  manualMuteHours = Number(process.env.MANUAL_MUTE_HOURS || 5),
   maxMessageAgeSec = 10 * 60,
   dryRun = false, // sin conexión: los mensajes se muestran en la consola (pruebas)
 } = {}) {
@@ -105,6 +111,12 @@ export function createWhatsApp({
   let me = null;
   let stopping = false;
   let retries = 0;
+  // Solo se atienden mensajes que llegan DESPUÉS de conectarse. Al vincular el número
+  // por primera vez, el corte es el instante exacto de la vinculación: los mensajes que
+  // ya estaban en el WhatsApp del spa (leídos o pendientes) nunca se responden.
+  let linkingInProgress = false; // en este arranque se vinculó un número nuevo
+  let linkedAtSec = 0; // momento de la última vinculación nueva
+  let acceptAfterSec = Number.MAX_SAFE_INTEGER; // nada se atiende hasta que la conexión abra
   let reconnectTimer = null;
   let sendGate = Promise.resolve(); // la salida a la red es de a un mensaje a la vez
   let lastSendAt = 0;
@@ -264,6 +276,10 @@ ${text}
       if (me && (digits(chat) === digits(me.id) || (me.lid && digits(chat) === digits(me.lid)))) continue;
 
       // La dueña escribió a mano desde el celular: el bot se calla en ese chat.
+      const ts = Number(msg.messageTimestamp?.low ?? msg.messageTimestamp ?? 0);
+      // Anterior a la vinculación/conexión, o demasiado viejo: no se toca.
+      if (!isFresh(ts, acceptAfterSec, Date.now() / 1000, maxMessageAgeSec)) continue;
+
       if (key.fromMe) {
         if (botIds.get(key.id)) continue;
         const { kind, text } = extractText(msg.message);
@@ -281,8 +297,6 @@ ${text}
       if (seen.get(key.id)) continue;
       seen.set(key.id, true);
 
-      const ts = Number(msg.messageTimestamp?.low ?? msg.messageTimestamp ?? 0);
-      if (ts && Date.now() / 1000 - ts > maxMessageAgeSec) continue; // mensaje viejo (reconexión)
 
       const parsed = extractText(msg.message);
       if (parsed.kind === 'ignore' || parsed.kind === 'empty') continue;
@@ -318,6 +332,7 @@ ${text}
     pairingCode = null;
 
     auth = await loadAuthState({ pool, authDir });
+    if (!auth.state.creds.registered) linkingInProgress = true; // va a mostrarse un QR nuevo
     const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined }));
 
     sock = makeWASocket({
@@ -355,6 +370,19 @@ ${text}
         if (status !== 'pairing') setStatus('qr');
       }
       if (connection === 'open') {
+        const openSec = Math.floor(Date.now() / 1000);
+        if (linkingInProgress) {
+          // Vinculación nueva: el corte es este instante, sin margen.
+          linkingInProgress = false;
+          linkedAtSec = openSec;
+          acceptAfterSec = openSec;
+          logger.log('[whatsapp] Número recién vinculado: solo se atienden mensajes nuevos desde ahora.');
+        } else {
+          // Reconexión de una sesión que ya existía (por ejemplo, un reinicio de Render):
+          // se atiende lo que llegó en los últimos 2 minutos, pero nunca nada anterior
+          // a la vinculación.
+          acceptAfterSec = Math.max(linkedAtSec, openSec - 120);
+        }
         setStatus('open');
         qr = null;
         pairingCode = null;
@@ -364,6 +392,7 @@ ${text}
         setTimeout(() => Promise.resolve(onOpen()).catch(() => {}), 3000);
       }
       if (connection === 'close') {
+        acceptAfterSec = Number.MAX_SAFE_INTEGER;
         if (stopping) { setStatus('closed'); return; }
         const code = lastDisconnect?.error?.output?.statusCode;
         if (code === DisconnectReason.loggedOut) {

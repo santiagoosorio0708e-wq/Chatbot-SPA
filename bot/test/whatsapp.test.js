@@ -29,3 +29,15 @@ test('digits limpia JIDs y números', () => {
   assert.equal(digits('573001112233:12@s.whatsapp.net'), '573001112233');
   assert.equal(digits('+57 300 111 2233'), '573001112233');
 });
+
+test('solo se atienden mensajes posteriores a la vinculación', async () => {
+  const { isFresh } = await import('../src/whatsapp.js');
+  const linked = 1_000_000;
+  const MAX = 600;
+  assert.equal(isFresh(linked - 1, linked, linked + 5, MAX), false); // llegó antes de vincular
+  assert.equal(isFresh(linked - 3600, linked, linked + 5, MAX), false); // pendiente de hace una hora
+  assert.equal(isFresh(linked, linked, linked + 5, MAX), true);
+  assert.equal(isFresh(linked + 30, linked, linked + 31, MAX), true); // mensaje nuevo
+  assert.equal(isFresh(linked + 30, Number.MAX_SAFE_INTEGER, linked + 31, MAX), false); // aún sin conexión
+  assert.equal(isFresh(linked + 30, linked, linked + 30 + 3600, MAX), false); // demasiado viejo
+});

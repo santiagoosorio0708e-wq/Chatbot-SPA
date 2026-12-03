@@ -177,3 +177,16 @@ test('cancelar también cierra el chat', async () => {
   assert.match(await say('K', '1'), /cerramos este chat/);
   assert.equal(await say('K', 'ok gracias'), '');
 });
+
+test('pasadas 5 horas el chat se reabre y el bot vuelve a atender', async () => {
+  let t = new Date('2026-12-03T14:00:00Z').getTime();
+  const scheduler = fakeScheduler();
+  const bot = createConversation({ scheduler, now: () => new Date(t), logger: { error() {} } });
+  const say = async (text) => (await bot.handle('R', text)).join('\n');
+  await say('cita con yuri mañana a las 2 pm');
+  assert.match(await say('Rosa'), /cerramos este chat/);
+  t += 4 * 3_600_000;
+  assert.equal(await say('hola'), ''); // a las 4 h sigue cerrado
+  t += 1.1 * 3_600_000;
+  assert.match(await say('hola'), /Agendar una cita/); // a las 5 h la atiende de nuevo
+});

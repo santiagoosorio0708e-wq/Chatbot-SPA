@@ -270,8 +270,9 @@ button.danger{background:#fff;color:#b4231f;border:1px solid #e9b4b2}
   <div class="state"><span class="dot"></span><div><b>${escapeHtml(label)}</b><div class="muted">${escapeHtml(help)}</div></div></div>
   ${linkBox}
   <div class="tips"><h3>Para cuidar el número</h3><ul>
+    <li>Al vincular, el bot <b>no responde mensajes anteriores</b>: solo atiende los que lleguen desde ese momento.</li>
     <li>Las encargadas deben <b>guardar el número del spa</b> en sus contactos y escribirle una vez.</li>
-    <li>Si respondes un chat a mano desde el celular, el bot se calla en ese chat por 12 horas. Escribe <b>/bot</b> en ese chat para reactivarlo.</li>
+    <li>Si respondes un chat a mano desde el celular, el bot se calla en ese chat por 5 horas. Escribe <b>/bot</b> en ese chat para reactivarlo.</li>
     <li>No uses este número para mensajes masivos ni para escribir a quien no lo ha contactado.</li>
     <li>No cierres la sesión desde el celular salvo que quieras desconectar el bot.</li>
   </ul></div>

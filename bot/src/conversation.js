@@ -34,9 +34,9 @@ export function createConversation({
   sessionTtlMin = 30,
   // Tras agendar o cancelar, el chat queda cerrado estas horas: el bot no responde
   // nada más (salvo que la clienta escriba *menu*, *agendar* o *cancelar*).
-  closedHours = Number(process.env.CHAT_CLOSED_HOURS || 12),
+  closedHours = Number(process.env.CHAT_CLOSED_HOURS || 5),
   // El saludo con el menú se envía una sola vez en este tiempo.
-  greetingCooldownHours = Number(process.env.GREETING_COOLDOWN_HOURS || 12),
+  greetingCooldownHours = Number(process.env.GREETING_COOLDOWN_HOURS || 5),
   now = () => new Date(),
   logger = console,
   // ¿La encargada debe aceptar la cita? (true si tiene número de WhatsApp configurado)
