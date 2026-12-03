@@ -141,15 +141,20 @@ def _row_to_dict(row) -> dict:
         "end": eng.fmt(row.end_min),
         "client_phone": row.client_phone,
         "client_name": row.client_name,
+        "service": row.service,
         "status": row.status,
     }
 
 
 def book(db: Engine, worker_id: str, day: date, start: int, phone: str, name: str,
-         require_confirmation: bool = False) -> dict:
+         require_confirmation: bool = False, service: str | None = None,
+         dry_run: bool = False) -> dict:
+    """Agenda la cita. Con dry_run=True solo verifica que se pueda (para pedirle
+    confirmación a la clienta) y no guarda nada."""
     worker = get_worker(worker_id)
     validate_day(day)
     name = (name or "").strip()[:80] or "Cliente"
+    service = (service or "").strip()[:80] or None
     phone = phone.strip()
 
     with _locks[worker.id]:
@@ -186,11 +191,20 @@ def book(db: Engine, worker_id: str, day: date, start: int, phone: str, name: st
                     suggestion_before=eng.fmt(tip["before"]) if tip["before"] is not None else None,
                 )
 
+            if dry_run:
+                return {
+                    "available": True, "worker": worker.id, "worker_name": worker.name,
+                    "date": day.isoformat(), "start": eng.fmt(start),
+                    "end": eng.fmt(start + worker.duration_min),
+                    "client_name": name, "service": service,
+                }
+
             new_id = conn.execute(
                 appointments.insert().values(
                     worker=worker.id, day=day.isoformat(), start_min=start,
                     end_min=start + worker.duration_min, client_phone=phone,
-                    client_name=name, status="pending" if require_confirmation else "booked",
+                    client_name=name, service=service,
+                    status="pending" if require_confirmation else "booked",
                 )
             ).inserted_primary_key[0]
             row = conn.execute(select(appointments).where(appointments.c.id == new_id)).one()

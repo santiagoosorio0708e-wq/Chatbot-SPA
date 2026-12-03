@@ -81,13 +81,23 @@ class BookingIn(BaseModel):
     client_phone: str
     client_name: str = ""
     require_confirmation: bool = False  # True: queda "pending" hasta que la encargada acepte
+    service: str = ""  # qué se va a hacer (ej. uñas acrílicas)
 
 
 @app.post("/appointments", status_code=201)
 def create_appointment(request: Request, body: BookingIn):
     return service.book(
         request.app.state.db, body.worker, _parse_date(body.date), _parse_time(body.time),
-        body.client_phone, body.client_name, body.require_confirmation,
+        body.client_phone, body.client_name, body.require_confirmation, body.service,
+    )
+
+
+@app.post("/appointments/check")
+def check_appointment(request: Request, body: BookingIn):
+    """Verifica si la cita se puede agendar, sin guardarla (para pedir confirmación)."""
+    return service.book(
+        request.app.state.db, body.worker, _parse_date(body.date), _parse_time(body.time),
+        body.client_phone, body.client_name, service=body.service, dry_run=True,
     )
 
 

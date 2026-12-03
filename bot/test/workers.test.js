@@ -15,9 +15,10 @@ function fakes() {
     getConfig: async () => ({ workers: [{ id: 'yuri', name: 'Yuri', duration_min: 120 }], work_blocks: [[450, 720], [810, 1080]] }),
     availability: async (worker, date) => ({ worker, date, slots: ['14:00'] }),
     nextAvailable: async () => ({ next: null }),
+    check: async (p) => ({ available: true, worker: p.worker, worker_name: 'Yuri', date: p.date, start: p.time, end: '16:00', service: p.service }),
     async book(p) {
       const a = { id: nextId++, worker: p.worker, worker_name: 'Yuri', date: p.date, start: p.time, end: '16:00',
-        client_phone: p.client_phone, client_name: p.client_name, status: p.require_confirmation ? 'pending' : 'booked' };
+        client_phone: p.client_phone, client_name: p.client_name, service: p.service, status: p.require_confirmation ? 'pending' : 'booked' };
       appts.set(a.id, a);
       return { ...a };
     },
@@ -57,13 +58,16 @@ test('flujo completo: clienta agenda, Yuri acepta, la clienta recibe confirmaci�
     needsConfirmation: desk.hasPhone, onBooked: desk.notifyNewAppointment,
   });
   await bot.handle(CLIENT, 'cita con yuri el viernes a las 2 pm');
-  const reply = (await bot.handle(CLIENT, 'Ana')).join('\n');
+  await bot.handle(CLIENT, 'Ana');
+  assert.match((await bot.handle(CLIENT, 'acrílicas')).join('\n'), /confirma tu cita/);
+  const reply = (await bot.handle(CLIENT, 'si')).join('\n');
   assert.match(reply, /quedó \*reservada\*/);
   assert.match(reply, /Ya le avisamos a Yuri/);
   await flush();
 
   const msg = f.sent.find((m) => m.to === YURI);
   assert.match(msg.body, /Cliente: \*Ana\*/);
+  assert.match(msg.body, /Servicio: \*Uñas acrílicas\*/);
   assert.match(msg.body, /2:00 pm a 4:00 pm/);
   assert.match(msg.body, /\*SI\* para aceptar/);
 
@@ -133,7 +137,9 @@ test('sin número configurado la cita se confirma sola', async () => {
   const desk = createWorkerDesk({ ...f, workerPhones: {}, now });
   const bot = createConversation({ scheduler: f.scheduler, now, logger: { error() {} }, needsConfirmation: desk.hasPhone });
   await bot.handle(CLIENT, 'cita con yuri el viernes a las 2 pm');
-  assert.match((await bot.handle(CLIENT, 'Ana')).join('\n'), /quedó agendada/);
+  await bot.handle(CLIENT, 'Ana');
+  await bot.handle(CLIENT, 'pedicure');
+  assert.match((await bot.handle(CLIENT, '1')).join('\n'), /quedó agendada/);
 });
 
 test('la encargada ve su agenda solo si la pide explícitamente', async () => {

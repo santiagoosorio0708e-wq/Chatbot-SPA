@@ -158,6 +158,29 @@ def test_aceptar_confirma(db):
     assert service.client_appointments(db, "573001")[0]["status"] == "booked"
 
 
+def test_verificar_sin_guardar_y_tipo_de_servicio(db):
+    prev = service.book(db, "yuri", DAY, hm("14:00"), "573001", "Ana", service="Acrílicas", dry_run=True)
+    assert prev["available"] and prev["end"] == "16:00" and prev["service"] == "Acrílicas"
+    assert service.day_agenda(db, DAY) == []  # no se guardó nada
+    a = service.book(db, "yuri", DAY, hm("14:00"), "573001", "Ana", service="Acrílicas")
+    assert a["service"] == "Acrílicas"
+    with pytest.raises(service.BookingError) as e:
+        service.book(db, "yuri", DAY, hm("14:30"), "573002", "Bea", dry_run=True)
+    assert e.value.code == "unavailable"
+
+
+def test_migracion_agrega_columna_service(tmp_path):
+    import sqlalchemy as sa
+    url = f"sqlite:///{tmp_path / 'old.db'}"
+    old = sa.create_engine(url)
+    with old.begin() as c:
+        c.execute(sa.text("CREATE TABLE appointments (id INTEGER PRIMARY KEY, worker VARCHAR(20), day VARCHAR(10), "
+                          "start_min INTEGER, end_min INTEGER, client_phone VARCHAR(32), client_name VARCHAR(80), "
+                          "status VARCHAR(12), created_at DATETIME)"))
+    eng2 = make_engine(url)
+    assert "service" in {c["name"] for c in sa.inspect(eng2).get_columns("appointments")}
+
+
 def test_pendientes_por_encargada(db):
     a = service.book(db, "yuri", DAY, hm("08:00"), "573001", "Ana", require_confirmation=True)
     service.book(db, "yuri", DAY, hm("14:00"), "573002", "Bea", require_confirmation=True)

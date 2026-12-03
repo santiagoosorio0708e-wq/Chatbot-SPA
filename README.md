@@ -62,6 +62,21 @@ Yuri: "no" → clienta: "😔 Lo sentimos, Ana. Yuri no tiene disponibilidad el 
 Los números se configuran en `WORKER_PHONE_YURI`, `WORKER_PHONE_IVON` y `WORKER_PHONE_MARIA` (con código de país, ej. `573001234567`).
 Cada encargada debe **guardar el número del spa** en sus contactos y escribirle una vez.
 
+## Cómo agenda el bot
+
+Pasos: **nombre → qué se va a hacer (tipo de uñas) → encargada → día → hora → confirmación**.
+
+- Entiende fechas como lo haría una persona, según el calendario del spa (hora de Colombia):
+  si hoy es jueves 3 de diciembre, *"hoy a las 2 pm"* es **jueves 3 de diciembre a las 2:00 pm** y
+  *"mañana"* es **viernes 4 de diciembre**. También *pasado mañana*, *el viernes*, *15/12*, *20 de diciembre*.
+- **Antes de guardar, pide confirmación** mostrando la cita completa
+  (*"📅 Día: hoy, jueves 3 de diciembre · 🕐 2:00 pm a 4:00 pm"*). La clienta responde *1/si* o *2* para cambiar.
+- Si la clienta escribe todo junto (*"Soy Laura, quiero uñas acrílicas con Yuri mañana a las 2 pm"*),
+  el bot lo aprovecha y solo pregunta lo que falte.
+- Reconoce tipos de uñas comunes (acrílicas, semipermanente, gel, polygel, press on, esculpidas, kapping,
+  base rubber, dipping, francesa, decoración, manicure, pedicure, retiro); si escribe otro, lo guarda tal cual.
+  El tipo aparece en el aviso a la encargada y en el panel.
+
 ## Conversación sin spam (pensado para un número con mucho flujo)
 
 | Situación | Qué hace el bot |
@@ -70,7 +85,8 @@ Cada encargada debe **guardar el número del spa** en sus contactos y escribirle
 | Comentarios que no tienen que ver con citas | Se **ignoran**. Solo el primer mensaje de alguien nuevo recibe el menú. |
 | Saludo o comentario a mitad del agendamiento | No reinicia nada: recuerda la pregunta **una vez** y luego espera en silencio la respuesta. |
 | Termina de agendar (o cancela) | Avisa *"Con esto cerramos este chat"* y **no responde nada más** por 5 h; pasado ese tiempo, si vuelve a escribir, el bot la atiende de nuevo, salvo que escriba *menu*, *agendar*, *cancelar* o *mis citas*. La confirmación de la encargada sí le llega. |
-| Stickers, fotos, videos, audios, documentos | Se **ignoran por completo** (aunque la foto traiga texto). |
+| Stickers, fotos, videos, documentos | Se **ignoran por completo** (aunque la foto traiga texto). |
+| Audios o notas de voz | Responde que no puede escuchar audios y pide escribir **día y hora, tipo de uñas y nombre** (máximo una vez cada 30 min). |
 | Un error técnico | Avisa como máximo una vez cada 10 minutos. |
 | Tope por chat | Nunca más de 12 mensajes del bot a una misma clienta en 10 minutos. |
 

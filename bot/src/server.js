@@ -26,10 +26,11 @@ export function createApp({ conversation, whatsapp, scheduler, desk, config, log
   }
 
   /** Decide quién atiende el mensaje: una encargada o una clienta. */
-  async function route({ from, text, quotedId, profileName }) {
+  async function route({ from, text, quotedId, profileName, media = null }) {
     const workerId = desk.workerFor(from);
-    if (!text) return []; // stickers, fotos, audios, etc.: se ignoran por completo
-    if (workerId) return desk.handleText(workerId, text, quotedId);
+    if (workerId) return text ? desk.handleText(workerId, text, quotedId) : []; // encargadas: solo texto de citas
+    // Audios de clientas: se les pide escribir. Stickers, fotos, videos, etc.: se ignoran.
+    if (!text) return media === 'audio' ? conversation.handleAudio(from) : [];
     return conversation.handle(from, text, profileName);
   }
 
@@ -70,8 +71,10 @@ export function createApp({ conversation, whatsapp, scheduler, desk, config, log
     if (!config.enableSimulator || !safeEqual(req.get('x-admin-token'), config.adminToken)) {
       return res.sendStatus(404);
     }
-    const { from = 'simulador', text = '', quotedId = null } = req.body || {};
-    const replies = await enqueue(String(from), () => route({ from: String(from), text: String(text), quotedId }));
+    const { from = 'simulador', text = '', quotedId = null, media = null } = req.body || {};
+    const replies = await enqueue(String(from), () => route({
+      from: String(from), text: media ? null : String(text), quotedId, media,
+    }));
     res.json({ replies });
   });
 

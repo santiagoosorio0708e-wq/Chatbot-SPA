@@ -52,6 +52,7 @@ export function createSchedulerClient(baseUrl) {
     availability: (worker, date) => request('GET', '/availability', { query: { worker, date } }),
     nextAvailable: (worker, date) => request('GET', '/next-available', { query: { worker, date } }),
     book: (payload) => request('POST', '/appointments', { body: payload }),
+    check: (payload) => request('POST', '/appointments/check', { body: payload }),
     clientAppointments: (phone) => request('GET', '/appointments', { query: { phone } }),
     dayAgenda: (date) => request('GET', '/appointments', { query: { date } }),
     workerPending: (worker) => request('GET', '/appointments', { query: { worker, status: 'pending' } }),

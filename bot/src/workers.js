@@ -58,6 +58,7 @@ export function createWorkerDesk({
       await whatsapp.sendText(a.client_phone, [
         `✅ ¡Buenas noticias, ${a.client_name}! *${a.worker_name}* confirmó tu cita:`,
         '',
+        ...(a.service ? [`💅 *${a.service}*`] : []),
         `📅 *${fmtDate(a.date)}*`,
         `🕐 *${when(a)}*`,
         '',
@@ -103,6 +104,7 @@ export function createWorkerDesk({
         `Hola ${a.worker_name}, te agendaron una cita:`,
         '',
         `👤 Cliente: *${a.client_name}*`,
+        ...(a.service ? [`💅 Servicio: *${a.service}*`] : []),
         `📅 Día: *${fmtDate(a.date)}*`,
         `🕐 Hora: *${when(a)}*`,
         `🔖 Código: #${a.id}`,

@@ -65,6 +65,7 @@ export function extractText(message) {
   const text = m.conversation || m.extendedTextMessage?.text || '';
   const quotedId = m.extendedTextMessage?.contextInfo?.stanzaId || null;
   if (text.trim()) return { kind: 'text', text: text.trim().slice(0, 1000), quotedId };
+  if (m.audioMessage) return { kind: 'audio' }; // audio o nota de voz
   return { kind: 'media' };
 }
 
@@ -311,6 +312,7 @@ ${text}
         id: key.id,
         from: phone,
         text: parsed.kind === 'text' ? parsed.text : null,
+        media: parsed.kind === 'text' ? null : parsed.kind, // 'audio' | 'media'
         quotedId: parsed.quotedId || null,
         profileName: msg.pushName || '',
         // Antes de responder se revisa otra vez: la dueña pudo intervenir mientras tanto.

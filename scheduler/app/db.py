@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from sqlalchemy import (Column, DateTime, Integer, MetaData, String, Table,
-                        create_engine, func)
+                        create_engine, func, inspect, text)
 from sqlalchemy.engine import Engine
 
 metadata = MetaData()
@@ -17,6 +17,7 @@ appointments = Table(
     Column("end_min", Integer, nullable=False),
     Column("client_phone", String(32), nullable=False, index=True),
     Column("client_name", String(80), nullable=False),
+    Column("service", String(80), nullable=True),  # qué se va a hacer (ej. uñas acrílicas)
     Column("status", String(12), nullable=False, default="booked"),  # booked | cancelled
     Column("created_at", DateTime(timezone=True), server_default=func.now()),
 )
@@ -40,4 +41,13 @@ def make_engine(url: str) -> Engine:
         # pool_pre_ping: las bases gratuitas cierran conexiones inactivas.
         engine = create_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=5)
     metadata.create_all(engine)
+    _migrate(engine)
     return engine
+
+
+def _migrate(engine: Engine) -> None:
+    """Agrega columnas nuevas a tablas que ya existían (create_all no lo hace)."""
+    cols = {c["name"] for c in inspect(engine).get_columns("appointments")}
+    if "service" not in cols:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE appointments ADD COLUMN service VARCHAR(80)"))

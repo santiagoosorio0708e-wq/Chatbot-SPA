@@ -81,6 +81,7 @@ export function renderAdminPage({ fecha, today, nowMin, cfg, list, token, busine
         <div class="appt-top"><span class="time">${fmt12(a.start)} – ${fmt12(a.end)}</span>
         <span class="badge">${isPending ? 'Por confirmar' : 'Confirmada'}</span></div>
         <div class="client">${escapeHtml(a.client_name)}</div>
+        ${a.service ? `<div class="svc">💅 ${escapeHtml(a.service)}</div>` : ''}
         <div class="meta"><a class="wa" href="https://wa.me/${phone}" target="_blank" rel="noopener">${WA_ICON}+${phone}</a><span class="id">#${a.id}</span></div>
       </article>`;
     }).join('');
@@ -159,6 +160,7 @@ h1{font-family:Georgia,serif;font-weight:400;font-size:clamp(1.5rem,3.5vw,2.2rem
 .badge{font-size:.68rem;font-weight:600;padding:.15rem .5rem;border-radius:999px;background:#dff3ea;color:var(--ok);white-space:nowrap}
 .pending .badge{background:#fdf0da;color:var(--warn)}
 .client{font-weight:600;margin:.35rem 0 .25rem;font-size:1rem}
+.svc{font-size:.8rem;color:var(--accent);margin:-.1rem 0 .25rem}
 .meta{display:flex;justify-content:space-between;align-items:center;font-size:.78rem;color:var(--muted)}
 .wa{display:inline-flex;align-items:center;gap:.3rem;text-decoration:none;color:#1f9d55}
 .wa svg{width:14px;height:14px}
