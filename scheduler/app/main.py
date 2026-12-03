@@ -80,14 +80,30 @@ class BookingIn(BaseModel):
     time: str = Field(description="HH:MM en formato 24 h")
     client_phone: str
     client_name: str = ""
+    require_confirmation: bool = False  # True: queda "pending" hasta que la encargada acepte
 
 
 @app.post("/appointments", status_code=201)
 def create_appointment(request: Request, body: BookingIn):
     return service.book(
         request.app.state.db, body.worker, _parse_date(body.date), _parse_time(body.time),
-        body.client_phone, body.client_name,
+        body.client_phone, body.client_name, body.require_confirmation,
     )
+
+
+class ResponseIn(BaseModel):
+    worker: str
+    accept: bool
+
+
+@app.get("/appointments/{appointment_id}")
+def get_appointment(request: Request, appointment_id: int):
+    return service.get_appointment(request.app.state.db, appointment_id)
+
+
+@app.post("/appointments/{appointment_id}/respond")
+def respond_appointment(request: Request, appointment_id: int, body: ResponseIn):
+    return service.respond(request.app.state.db, appointment_id, body.worker, body.accept)
 
 
 @app.get("/appointments")

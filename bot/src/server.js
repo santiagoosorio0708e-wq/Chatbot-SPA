@@ -12,7 +12,7 @@ function safeEqual(a, b) {
   return x.length > 0 && x.length === y.length && crypto.timingSafeEqual(x, y);
 }
 
-export function createApp({ conversation, whatsapp, scheduler, config, logger = console }) {
+export function createApp({ conversation, whatsapp, scheduler, desk, config, logger = console }) {
   const app = express();
   app.use(express.json({ verify: (req, _res, buf) => { req.rawBody = buf; } }));
 
@@ -26,6 +26,15 @@ export function createApp({ conversation, whatsapp, scheduler, config, logger = 
     queues.set(phone, next);
     next.finally(() => { if (queues.get(phone) === next) queues.delete(phone); });
     return next;
+  }
+
+  /** Decide quién atiende el mensaje: respuesta de encargada, encargada o clienta. */
+  async function route({ from, text, buttonId, profileName }) {
+    if (desk.isResponse(buttonId)) return desk.handleResponse(from, buttonId);
+    const workerId = desk.workerFor(from);
+    if (workerId) return text ? desk.handleText(workerId, text) : [];
+    if (!text) return ['Por ahora solo puedo leer mensajes de texto 🙏. Escribe *menu* para ver las opciones.'];
+    return conversation.handle(from, text, profileName);
   }
 
   app.get('/', (_req, res) => res.send('Chatbot Spa activo ✅'));
@@ -61,11 +70,11 @@ export function createApp({ conversation, whatsapp, scheduler, config, logger = 
       seen.add(msg.id);
       if (seen.size > 2000) seen.delete(seen.values().next().value);
 
+      if (desk.workerFor(msg.from)) desk.noteInbound(msg.from);
+
       enqueue(msg.from, async () => {
-        whatsapp.markAsRead(msg.id);
-        const replies = msg.text
-          ? await conversation.handle(msg.from, msg.text, msg.profileName)
-          : ['Por ahora solo puedo leer mensajes de texto 🙏. Escribe *menu* para ver las opciones.'];
+        whatsapp.markAsReadTyping(msg.id); // "escribiendo…" mientras respondemos
+        const replies = await route(msg);
         for (const r of replies) await whatsapp.sendText(msg.from, r);
       });
     }
@@ -76,8 +85,8 @@ export function createApp({ conversation, whatsapp, scheduler, config, logger = 
     if (!config.enableSimulator || !safeEqual(req.get('x-admin-token'), config.adminToken)) {
       return res.sendStatus(404);
     }
-    const { from = 'simulador', text = '' } = req.body || {};
-    const replies = await enqueue(from, () => conversation.handle(String(from), String(text)));
+    const { from = 'simulador', text = '', buttonId = null } = req.body || {};
+    const replies = await enqueue(String(from), () => route({ from: String(from), text: String(text), buttonId }));
     res.json({ replies });
   });
 
@@ -91,7 +100,7 @@ export function createApp({ conversation, whatsapp, scheduler, config, logger = 
       const tk = encodeURIComponent(req.query.token);
       const cols = cfg.workers.map((w) => {
         const rows = list.filter((a) => a.worker === w.id).map((a) => `
-          <li><b>${fmt12(a.start)} – ${fmt12(a.end)}</b><br>${escapeHtml(a.client_name)}
+          <li><b>${fmt12(a.start)} – ${fmt12(a.end)}</b>${a.status === 'pending' ? ' <span title="La encargada aún no responde">⏳ pendiente</span>' : ' ✅'}<br>${escapeHtml(a.client_name)}
           <br><a href="https://wa.me/${escapeHtml(a.client_phone)}">+${escapeHtml(a.client_phone)}</a> · #${a.id}</li>`).join('');
         return `<section><h2>${escapeHtml(w.name)}</h2><ul>${rows || '<li class="empty">Sin citas</li>'}</ul></section>`;
       }).join('');

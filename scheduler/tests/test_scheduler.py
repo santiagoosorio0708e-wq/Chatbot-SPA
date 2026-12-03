@@ -133,6 +133,31 @@ def test_limite_de_citas_por_cliente(db):
     assert err.value.code == "too_many"
 
 
+def test_cita_pendiente_bloquea_y_rechazo_libera(db):
+    a = service.book(db, "yuri", DAY, hm("14:00"), "573001", "Ana", require_confirmation=True)
+    assert a["status"] == "pending"
+    # Mientras Yuri no responde, nadie más puede tomar ese horario
+    with pytest.raises(service.BookingError):
+        service.book(db, "yuri", DAY, hm("14:30"), "573002", "Bea")
+    # Otra encargada no puede responder por Yuri
+    with pytest.raises(service.BookingError) as err:
+        service.respond(db, a["id"], "ivon", True)
+    assert err.value.code == "wrong_worker"
+    # Yuri rechaza -> el horario se libera
+    assert service.respond(db, a["id"], "yuri", False)["status"] == "rejected"
+    assert "14:00" in service.availability(db, "yuri", DAY)["slots"]
+    # Responder dos veces no cambia nada
+    with pytest.raises(service.BookingError) as err:
+        service.respond(db, a["id"], "yuri", True)
+    assert err.value.code == "already_responded"
+
+
+def test_aceptar_confirma(db):
+    a = service.book(db, "maria", DAY, hm("08:00"), "573001", "Ana", require_confirmation=True)
+    assert service.respond(db, a["id"], "maria", True)["status"] == "booked"
+    assert service.client_appointments(db, "573001")[0]["status"] == "booked"
+
+
 # ---------- API HTTP ----------
 
 def test_api_flujo_completo(client):

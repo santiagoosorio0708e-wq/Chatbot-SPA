@@ -24,11 +24,19 @@ const num = (i) => (i >= 1 && i <= 9 ? `${i}️⃣` : `${i}.`);
 export function createConversation({
   scheduler,
   timezone = 'America/Bogota',
-  businessName = 'el Spa',
+  businessName = 'Spa Diosa',
   sessionTtlMin = 30,
   now = () => new Date(),
   logger = console,
+  // ¿La encargada debe aceptar la cita? (true si tiene número de WhatsApp configurado)
+  needsConfirmation = () => false,
+  // Avisos a las encargadas; se ejecutan en segundo plano para no demorar a la clienta.
+  onBooked = async () => {},
+  onCancelled = async () => {},
 }) {
+  const background = (fn, a) => {
+    setTimeout(() => Promise.resolve().then(() => fn(a)).catch((err) => logger.error?.('[aviso encargada]', err)), 0);
+  };
   const sessions = new Map();
 
   function getSession(phone) {
@@ -177,17 +185,24 @@ export function createConversation({
     try {
       const a = await scheduler.book({
         worker: d.worker, date: d.date, time, client_phone: phone, client_name: s.name,
+        require_confirmation: Boolean(needsConfirmation(d.worker)),
       });
       reset(s);
+      background(onBooked, a);
+      const pending = a.status === 'pending';
       return [[
-        `✅ ¡Listo, ${s.name}! Tu cita quedó agendada:`,
+        pending
+          ? `📝 ¡Listo, ${s.name}! Tu cita quedó *reservada*:`
+          : `✅ ¡Listo, ${s.name}! Tu cita quedó agendada:`,
         '',
         `💆‍♀️ Encargada: *${a.worker_name}*`,
         `📅 Día: *${fmtDate(a.date)}*`,
         `🕐 Hora: *${fmt12(a.start)}* a ${fmt12(a.end)}`,
         `🔖 Código: #${a.id}`,
         '',
-        'Si necesitas cancelarla, escribe *cancelar*. ¡Te esperamos!',
+        pending
+          ? `⏳ Ya le avisamos a ${a.worker_name}. En cuanto la confirme te escribimos por aquí.`
+          : 'Si necesitas cancelarla, escribe *cancelar*. ¡Te esperamos!',
       ].join('\n')];
     } catch (err) {
       if (!(err instanceof SchedulerError)) throw err;
@@ -256,7 +271,8 @@ export function createConversation({
   // ---------- consultar / cancelar ----------
 
   function apptLine(a) {
-    return `*${a.worker_name}* — ${fmtDate(a.date)}, ${fmt12(a.start)} a ${fmt12(a.end)} (#${a.id})`;
+    const st = a.status === 'pending' ? ' ⏳ esperando confirmación' : '';
+    return `*${a.worker_name}* — ${fmtDate(a.date)}, ${fmt12(a.start)} a ${fmt12(a.end)} (#${a.id})${st}`;
   }
 
   async function listAppointments(s, phone) {
@@ -284,6 +300,7 @@ export function createConversation({
     reset(s);
     try {
       const a = await scheduler.cancel(id, phone);
+      background(onCancelled, a);
       return [`❌ Cita cancelada: ${apptLine(a)}.\n\nEse horario quedó libre. Si quieres agendar otra, escribe *agendar*.`];
     } catch (err) {
       if (err instanceof SchedulerError && err.status === 404) return ['Esa cita ya no estaba activa.'];

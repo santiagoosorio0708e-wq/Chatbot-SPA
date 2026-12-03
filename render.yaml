@@ -21,12 +21,24 @@ services:
         sync: false
       - key: WHATSAPP_VERIFY_TOKEN
         generateValue: true
+      # --- Encargadas: WhatsApp con código de país (ej. 573001234567) ---
+      - key: WORKER_PHONE_YURI
+        sync: false
+      - key: WORKER_PHONE_IVON
+        sync: false
+      - key: WORKER_PHONE_MARIA
+        sync: false
+      # Plantilla aprobada en Meta para avisos fuera de la ventana de 24 h (opcional)
+      - key: WORKER_TEMPLATE_NAME
+        value: nueva_cita
+      - key: WORKER_TEMPLATE_LANG
+        value: es
       # --- Panel de agenda (/admin?token=...) ---
       - key: ADMIN_TOKEN
         generateValue: true
       # --- Negocio ---
       - key: BUSINESS_NAME
-        value: el Spa
+        value: Spa Diosa
       - key: TZ_NEGOCIO
         value: America/Bogota
       - key: WORK_BLOCKS

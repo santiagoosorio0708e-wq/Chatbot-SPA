@@ -1,8 +1,9 @@
-# Chatbot Spa: agendamiento de citas por WhatsApp
+# Spa Diosa: agendamiento de citas por WhatsApp
 
 Bot de WhatsApp que atiende a las clientas, les pregunta con qué encargada quieren su cita
-(**Yuri**, **Ivon** o **Maria**), revisa la disponibilidad real y **agenda automáticamente** si hay
-cupo. Si la hora está ocupada, propone la hora libre más cercana.
+(**Yuri**, **Ivon** o **Maria**), revisa la disponibilidad real y **reserva el horario de inmediato** si hay
+cupo. Si la hora está ocupada, propone la hora libre más cercana. Luego le escribe a la encargada desde
+el WhatsApp de Spa Diosa para que **acepte o rechace** la cita con un botón, y le avisa la respuesta a la clienta.
 
 | Encargada | Duración de cada cita |
 |-----------|-----------------------|
@@ -29,6 +30,64 @@ verifica que solo una gane.
 
 > Si quieres dejar unos minutos de descanso entre citas (por ejemplo 10 min de limpieza), cambia
 > `BUFFER_MINUTES=10`. Con eso, en el ejemplo anterior la sugerencia sería las 4:10 pm.
+
+## Confirmación de las encargadas
+
+```
+Clienta: "cita con Yuri el viernes a las 2 pm"
+Bot → clienta:  📝 Tu cita quedó reservada (#12). Ya le avisamos a Yuri…      (horario bloqueado)
+Bot → Yuri:     🔔 Nueva cita: Ana, viernes 4 de diciembre, 2:00 pm a 4:00 pm   [✅ Aceptar] [❌ Rechazar]
+
+Yuri toca ✅ → clienta: "✅ ¡Buenas noticias, Ana! Yuri confirmó tu cita…"
+Yuri toca ❌ → clienta: "😔 Lo sentimos, Ana. Yuri no tiene disponibilidad el viernes 4 de diciembre a las
+                         2:00 pm porque tiene un asunto pendiente. Escribe agendar para elegir otro horario…"
+               (el horario queda libre otra vez)
+```
+
+- Mientras la encargada no responde, la cita queda **pendiente** y el horario sigue bloqueado, así que nadie más puede tomarlo.
+- Solo la encargada de esa cita puede usar los botones, y solo cuenta la primera respuesta.
+- Si la clienta cancela, la encargada recibe un aviso.
+- Las encargadas pueden escribirle al bot **hoy**, **mañana** o una fecha (ej. *15/12*) para ver su agenda.
+- Si una encargada no tiene número configurado, sus citas se confirman solas.
+
+Los números se configuran en `WORKER_PHONE_YURI`, `WORKER_PHONE_IVON` y `WORKER_PHONE_MARIA` (con código de país, ej. `573001234567`).
+
+### La regla de 24 horas de WhatsApp (importante)
+
+WhatsApp solo permite que una empresa envíe mensajes libres, como los de botones, a alguien que le escribió
+en las **últimas 24 horas**. Para avisar a una encargada que no ha escrito hace más de 24 horas hay que usar
+una **plantilla aprobada por Meta**. El bot hace esto automáticamente:
+
+- Si la encargada escribió en las últimas 24 h, envía el mensaje con botones (gratis).
+- Si no, envía la plantilla `nueva_cita`. Si la plantilla aún no está aprobada, intenta con los botones.
+
+Crea la plantilla en **Meta Business Suite › WhatsApp Manager › Plantillas de mensajes › Crear plantilla**:
+
+- **Categoría:** Utilidad · **Nombre:** `nueva_cita` · **Idioma:** Español (`es`)
+- **Cuerpo:**
+  ```
+  Hola {{1}}, tienes una nueva cita en Spa Diosa:
+  👤 Cliente: {{2}}
+  📅 Día: {{3}}
+  🕐 Hora: {{4}}
+  ¿La aceptas?
+  ```
+  (ejemplos para la revisión: `Yuri`, `Ana`, `viernes 4 de diciembre`, `2:00 pm a 4:00 pm`)
+- **Botones › Respuesta rápida:** `Aceptar` y `Rechazar` (en ese orden).
+
+La aprobación suele tardar entre minutos y unas horas. Las plantillas de utilidad tienen un costo pequeño por
+mensaje en Colombia; dentro de la ventana de 24 h son gratis. **Consejo:** si cada encargada le escribe
+"hoy" al bot cada mañana, ve su agenda del día y los avisos de ese día le llegan con botones gratis.
+
+## Velocidad de respuesta
+
+- **Sin inteligencia artificial en el flujo:** las respuestas salen de código propio en milisegundos. Un modelo
+  como Gemini o Grok tarda 1 a 5 s por respuesta, cobra por uso y puede inventar horarios o confirmar citas
+  que no existen. Para agendar, el código fijo es más rápido y más seguro.
+- Al recibir un mensaje, el bot lo marca como leído y muestra **"escribiendo…"** mientras arma la respuesta.
+- Responde a Meta de inmediato (antes de procesar) y atiende los mensajes de cada persona en orden.
+- **Keep-alive:** en Render el bot se visita solo cada 10 minutos para que el plan gratuito no lo apague
+  (se desactiva con `KEEP_ALIVE=false`).
 
 ## Arquitectura
 
@@ -120,11 +179,10 @@ Debe verse así: `postgresql://usuario:clave@host/db?sslmode=require`. Las tabla
 
 ### 4. Evitar que el bot se duerma
 
-En el plan gratuito, Render apaga el servicio tras 15 minutos sin tráfico y tarda ~1 minuto en despertar
-(el primer mensaje llega con retraso; Meta lo reintenta, no se pierde). Para que responda siempre rápido,
-crea un monitor gratuito en [UptimeRobot](https://uptimerobot.com) o [cron-job.org](https://cron-job.org)
-que visite `https://TU-APP.onrender.com/health` cada 10 minutos. Las 750 horas gratuitas al mes de Render
-alcanzan para un servicio encendido todo el mes.
+En el plan gratuito, Render apaga el servicio tras 15 minutos sin tráfico y tarda ~1 minuto en despertar.
+El bot trae un **keep-alive** que se visita solo cada 10 minutos, así que no se duerme. Las 750 horas gratuitas
+al mes de Render alcanzan para tenerlo encendido todo el mes. Como respaldo, puedes crear un monitor gratuito en
+[UptimeRobot](https://uptimerobot.com) que visite `https://TU-APP.onrender.com/health` cada 5 minutos.
 
 ## Configuración (variables de entorno)
 
@@ -138,7 +196,10 @@ alcanzan para un servicio encendido todo el mes.
 | `MAX_ACTIVE_PER_CLIENT` | `3` | Citas futuras máximas por número |
 | `MAX_DAYS_AHEAD` | `60` | Hasta cuántos días adelante se puede agendar |
 | `TZ_NEGOCIO` | `America/Bogota` | Zona horaria del spa |
-| `BUSINESS_NAME` | `el Spa` | Nombre que usa el bot al saludar |
+| `BUSINESS_NAME` | `Spa Diosa` | Nombre que usa el bot al saludar |
+| `WORKER_PHONE_YURI` / `_IVON` / `_MARIA` | vacío | WhatsApp de cada encargada; vacío = se confirma sola |
+| `WORKER_TEMPLATE_NAME` / `_LANG` | `nueva_cita` / `es` | Plantilla para avisos fuera de 24 h |
+| `KEEP_ALIVE` | activo en Render | `false` para desactivar la auto-visita |
 | `SESSION_TTL_MINUTES` | `30` | Tras este tiempo sin escribir, la conversación reinicia |
 | `ENABLE_SIMULATOR` | `false` | Activa `POST /simulate` (requiere cabecera `x-admin-token`) |
 
@@ -152,7 +213,8 @@ bot/                      Node.js
   src/server.js           webhook, panel /admin, simulador
   src/conversation.js     flujo de la conversación
   src/parsers.js          fechas y horas en español
-  src/whatsapp.js         envío de mensajes y validación de firma de Meta
+  src/whatsapp.js         envío de textos, botones y plantillas; firma de Meta
+  src/workers.js          avisos a las encargadas y sus respuestas Aceptar / Rechazar
   src/schedulerClient.js  cliente del motor de agenda
 scheduler/                Python
   app/config.py           encargadas, duraciones, horario

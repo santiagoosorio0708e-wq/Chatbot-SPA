@@ -106,9 +106,15 @@ export function parseTime(text) {
     .replace(/a\.?\s?m\.?/g, 'am')
     .replace(/p\.?\s?m\.?/g, 'pm')
     .replace(/\bde la (manana|madrugada)\b|\bpor la manana\b/g, 'am')
-    .replace(/\bde la (tarde|noche)\b|\bpor la tarde\b/g, 'pm');
+    .replace(/\bde la (tarde|noche)\b|\bpor la tarde\b/g, 'pm')
+    // quitar fechas ("7/12", "15-12-2026", "20 de diciembre") para no confundirlas con la hora
+    .replace(/\b\d{1,2}\s*[/-]\s*\d{1,2}(\s*[/-]\s*\d{2,4})?\b/g, ' ')
+    .replace(/\b\d{1,2}\s*(de\s*)?(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)\b/g, ' ');
 
   if (/\bmedio ?dia\b/.test(t)) return '12:00';
+  // si dice "a las ...", la hora es lo que sigue
+  const after = t.match(/\ba las? (.*)$/);
+  if (after) t = after[1];
 
   const m = t.match(/\b(\d{1,2})(?:\s*[:h.]\s*(\d{2}))?\s*(y media|y cuarto|y quince|y treinta|hrs?|horas?)?\s*(am|pm)?\b/);
   if (!m) return null;

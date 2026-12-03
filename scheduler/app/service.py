@@ -29,6 +29,13 @@ from .db import appointments
 
 MIN_NOTICE_MIN = int(os.getenv("MIN_NOTICE_MINUTES", "30"))
 
+# Estados de una cita:
+#   pending   -> agendada, esperando que la encargada la acepte (el horario ya queda bloqueado)
+#   booked    -> confirmada
+#   rejected  -> la encargada la rechazó (el horario se libera)
+#   cancelled -> la clienta la canceló (el horario se libera)
+ACTIVE = ("pending", "booked")
+
 _locks: dict[str, threading.Lock] = {w: threading.Lock() for w in config.WORKERS}
 
 
@@ -77,7 +84,7 @@ def _busy(conn: Connection, worker_id: str, day: date) -> list[eng.Interval]:
             and_(
                 appointments.c.worker == worker_id,
                 appointments.c.day == day.isoformat(),
-                appointments.c.status == "booked",
+                appointments.c.status.in_(ACTIVE),
             )
         )
     ).all()
@@ -138,7 +145,8 @@ def _row_to_dict(row) -> dict:
     }
 
 
-def book(db: Engine, worker_id: str, day: date, start: int, phone: str, name: str) -> dict:
+def book(db: Engine, worker_id: str, day: date, start: int, phone: str, name: str,
+         require_confirmation: bool = False) -> dict:
     worker = get_worker(worker_id)
     validate_day(day)
     name = (name or "").strip()[:80] or "Cliente"
@@ -153,7 +161,7 @@ def book(db: Engine, worker_id: str, day: date, start: int, phone: str, name: st
                 select(appointments.c.id).where(
                     and_(
                         appointments.c.client_phone == phone,
-                        appointments.c.status == "booked",
+                        appointments.c.status.in_(ACTIVE),
                         appointments.c.day >= now_local().date().isoformat(),
                     )
                 )
@@ -182,7 +190,7 @@ def book(db: Engine, worker_id: str, day: date, start: int, phone: str, name: st
                 appointments.insert().values(
                     worker=worker.id, day=day.isoformat(), start_min=start,
                     end_min=start + worker.duration_min, client_phone=phone,
-                    client_name=name, status="booked",
+                    client_name=name, status="pending" if require_confirmation else "booked",
                 )
             ).inserted_primary_key[0]
             row = conn.execute(select(appointments).where(appointments.c.id == new_id)).one()
@@ -195,7 +203,7 @@ def client_appointments(db: Engine, phone: str) -> list[dict]:
             select(appointments).where(
                 and_(
                     appointments.c.client_phone == phone,
-                    appointments.c.status == "booked",
+                    appointments.c.status.in_(ACTIVE),
                     appointments.c.day >= now_local().date().isoformat(),
                 )
             ).order_by(appointments.c.day, appointments.c.start_min)
@@ -206,10 +214,39 @@ def client_appointments(db: Engine, phone: str) -> list[dict]:
 def cancel(db: Engine, appointment_id: int, phone: str | None) -> dict:
     with db.begin() as conn:
         row = conn.execute(select(appointments).where(appointments.c.id == appointment_id)).one_or_none()
-        if not row or row.status != "booked" or (phone is not None and row.client_phone != phone):
+        if not row or row.status not in ACTIVE or (phone is not None and row.client_phone != phone):
             raise BookingError("not_found", "No encontré esa cita.", 404)
         conn.execute(update(appointments).where(appointments.c.id == appointment_id).values(status="cancelled"))
         row = conn.execute(select(appointments).where(appointments.c.id == appointment_id)).one()
+    return _row_to_dict(row)
+
+
+def respond(db: Engine, appointment_id: int, worker_id: str, accept: bool) -> dict:
+    """La encargada acepta o rechaza una cita pendiente. Solo cuenta la primera
+    respuesta: si ya respondió o la clienta canceló, devuelve el estado actual."""
+    with db.begin() as conn:
+        row = conn.execute(select(appointments).where(appointments.c.id == appointment_id)).one_or_none()
+        if not row:
+            raise BookingError("not_found", "No encontré esa cita.", 404)
+        if row.worker != worker_id:
+            raise BookingError("wrong_worker", "Esa cita no es tuya.", 403)
+        if row.status != "pending":
+            raise BookingError("already_responded", "Esa cita ya no está pendiente.", 409,
+                               appointment=_row_to_dict(row))
+        conn.execute(
+            update(appointments)
+            .where(and_(appointments.c.id == appointment_id, appointments.c.status == "pending"))
+            .values(status="booked" if accept else "rejected")
+        )
+        row = conn.execute(select(appointments).where(appointments.c.id == appointment_id)).one()
+    return _row_to_dict(row)
+
+
+def get_appointment(db: Engine, appointment_id: int) -> dict:
+    with db.connect() as conn:
+        row = conn.execute(select(appointments).where(appointments.c.id == appointment_id)).one_or_none()
+    if not row:
+        raise BookingError("not_found", "No encontré esa cita.", 404)
     return _row_to_dict(row)
 
 
@@ -217,7 +254,7 @@ def day_agenda(db: Engine, day: date) -> list[dict]:
     with db.connect() as conn:
         rows = conn.execute(
             select(appointments).where(
-                and_(appointments.c.day == day.isoformat(), appointments.c.status == "booked")
+                and_(appointments.c.day == day.isoformat(), appointments.c.status.in_(ACTIVE))
             ).order_by(appointments.c.worker, appointments.c.start_min)
         ).all()
     return [_row_to_dict(r) for r in rows]

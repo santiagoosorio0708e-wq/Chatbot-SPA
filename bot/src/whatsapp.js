@@ -2,37 +2,64 @@
 import crypto from 'node:crypto';
 
 export function createWhatsApp({ token, phoneNumberId, graphVersion, logger = console }) {
-  async function sendText(to, body) {
+  async function post(payload) {
     if (!token || !phoneNumberId) {
-      logger.warn(`[whatsapp] Sin credenciales; mensaje para ${to} no enviado:\n${body}`);
-      return;
+      logger.warn(`[whatsapp] Sin credenciales; no se envió a ${payload.to || '-'}:`, JSON.stringify(payload));
+      return { ok: false };
     }
-    const res = await fetch(`https://graph.facebook.com/${graphVersion}/${phoneNumberId}/messages`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        messaging_product: 'whatsapp',
-        recipient_type: 'individual',
-        to,
-        type: 'text',
-        text: { preview_url: false, body },
-      }),
-    });
-    if (!res.ok) {
-      logger.error(`[whatsapp] Error ${res.status} enviando a ${to}: ${await res.text()}`);
+    try {
+      const res = await fetch(`https://graph.facebook.com/${graphVersion}/${phoneNumberId}/messages`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messaging_product: 'whatsapp', ...payload }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) logger.error(`[whatsapp] Error ${res.status} (${payload.type || 'status'} a ${payload.to || '-'}):`, JSON.stringify(body));
+      return { ok: res.ok, status: res.status, body };
+    } catch (err) {
+      logger.error('[whatsapp] Error de red', err);
+      return { ok: false };
     }
   }
 
-  async function markAsRead(messageId) {
-    if (!token || !phoneNumberId) return;
-    await fetch(`https://graph.facebook.com/${graphVersion}/${phoneNumberId}/messages`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messaging_product: 'whatsapp', status: 'read', message_id: messageId }),
-    }).catch(() => {});
-  }
+  return {
+    sendText: (to, body) => post({
+      recipient_type: 'individual', to, type: 'text', text: { preview_url: false, body },
+    }),
 
-  return { sendText, markAsRead };
+    /** Mensaje con botones de respuesta (máx. 3 botones, título de máx. 20 caracteres). */
+    sendButtons: (to, body, buttons) => post({
+      recipient_type: 'individual',
+      to,
+      type: 'interactive',
+      interactive: {
+        type: 'button',
+        body: { text: body },
+        action: { buttons: buttons.map((b) => ({ type: 'reply', reply: { id: b.id, title: b.title } })) },
+      },
+    }),
+
+    /** Plantilla aprobada por Meta, con variables {{1}}, {{2}}... y botones de respuesta rápida. */
+    sendTemplate: (to, name, lang, bodyParams, buttonPayloads = []) => post({
+      to,
+      type: 'template',
+      template: {
+        name,
+        language: { code: lang },
+        components: [
+          { type: 'body', parameters: bodyParams.map((text) => ({ type: 'text', text: String(text) })) },
+          ...buttonPayloads.map((payload, index) => ({
+            type: 'button', sub_type: 'quick_reply', index: String(index), parameters: [{ type: 'payload', payload }],
+          })),
+        ],
+      },
+    }),
+
+    /** Marca el mensaje como leído y muestra "escribiendo…" mientras preparamos la respuesta. */
+    markAsReadTyping: (messageId) => post({
+      status: 'read', message_id: messageId, typing_indicator: { type: 'text' },
+    }),
+  };
 }
 
 /** Verifica que el webhook realmente venga de Meta (cabecera X-Hub-Signature-256). */
@@ -54,11 +81,18 @@ export function extractMessages(payload) {
       const names = Object.fromEntries((value.contacts || []).map((c) => [c.wa_id, c.profile?.name]));
       for (const msg of value.messages || []) {
         let text = null;
-        if (msg.type === 'text') text = msg.text?.body;
-        else if (msg.type === 'interactive') {
-          text = msg.interactive?.button_reply?.title || msg.interactive?.list_reply?.title;
-        } else if (msg.type === 'button') text = msg.button?.text;
-        out.push({ id: msg.id, from: msg.from, text, type: msg.type, profileName: names[msg.from] });
+        let buttonId = null;
+        if (msg.type === 'text') {
+          text = msg.text?.body;
+        } else if (msg.type === 'interactive') {
+          const reply = msg.interactive?.button_reply || msg.interactive?.list_reply;
+          text = reply?.title;
+          buttonId = reply?.id;
+        } else if (msg.type === 'button') { // botón de una plantilla
+          text = msg.button?.text;
+          buttonId = msg.button?.payload;
+        }
+        out.push({ id: msg.id, from: msg.from, text, buttonId, type: msg.type, profileName: names[msg.from] });
       }
     }
   }

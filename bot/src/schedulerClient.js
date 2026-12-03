@@ -55,5 +55,6 @@ export function createSchedulerClient(baseUrl) {
     clientAppointments: (phone) => request('GET', '/appointments', { query: { phone } }),
     dayAgenda: (date) => request('GET', '/appointments', { query: { date } }),
     cancel: (id, phone) => request('DELETE', `/appointments/${id}`, { query: { phone } }),
+    respond: (id, worker, accept) => request('POST', `/appointments/${id}/respond`, { body: { worker, accept } }),
   };
 }

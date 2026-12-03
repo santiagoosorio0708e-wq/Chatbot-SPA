@@ -18,6 +18,9 @@ test('parseTime entiende las formas comunes', () => {
   assert.equal(parseTime('3 de la tarde'), '15:00');
   assert.equal(parseTime('mediodía'), '12:00');
   assert.equal(parseTime('12 am'), '00:00');
+  assert.equal(parseTime('el lunes 7/12 a las 2 pm'), '14:00');
+  assert.equal(parseTime('el 15 de diciembre a las 9'), '09:00');
+  assert.equal(parseTime('mañana 3pm'), '15:00');
   assert.equal(parseTime('hola'), null);
   assert.equal(parseTime('25:00'), null);
 });
